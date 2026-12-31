@@ -1,0 +1,835 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Non-blocking TCP/TLS-1.3-mTLS peer replication transport bridging BasicReactor's
+// zero-hop replication hooks (on_send, apply_repl_batch, on_repl_ack, catchup_repl_tail)
+// across nodes and multiple pinned reactor owners (M18).
+#pragma once
+
+#include "primary_backup.hpp"
+#include "reactor_repl.hpp"
+#ifdef TOWER_SERVER_TLS
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#endif
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace tower::repl {
+
+enum class ReplWireType : uint8_t {
+    hello = 1,
+    batch = 2,
+    ack = 3,
+    catchup_req = 4,
+};
+
+struct ReplEndpoint {
+    int node_id = 0;
+    std::string host;
+    int port = 0;
+};
+
+struct ReplInboundEvent {
+    int from_node = 0;
+    ReplWireType type = ReplWireType::hello;
+    uint32_t partition_id = 0;
+    uint64_t epoch = 0;
+    uint64_t after_lsn = 0;
+    std::string payload; // raw TWRPB01 or TWRACK1 frame bytes
+};
+
+inline ReplEndpoint parse_repl_endpoint(View text, bool expect_id) {
+    ReplEndpoint ep;
+    View addr = text;
+    if (expect_id) {
+        const size_t eq = text.find('=');
+        if (eq == View::npos || eq == 0 || eq + 1 >= text.size())
+            throw std::invalid_argument("peer spec must be ID=IP:PORT");
+        int nid = 0;
+        for (char c : text.substr(0, eq)) {
+            if (c < '0' || c > '9')
+                throw std::invalid_argument("invalid peer node ID");
+            if (nid > 200000000)
+                throw std::invalid_argument("peer node ID overflow");
+            nid = nid * 10 + (c - '0');
+        }
+        if (nid <= 0)
+            throw std::invalid_argument("peer node ID must be positive");
+        ep.node_id = nid;
+        addr = text.substr(eq + 1);
+    }
+    const size_t colon = addr.rfind(':');
+    if (colon == View::npos || colon == 0 || colon + 1 >= addr.size())
+        throw std::invalid_argument("endpoint must be IP:PORT");
+    ep.host = std::string(addr.substr(0, colon));
+    in_addr parsed{};
+    if (inet_pton(AF_INET, ep.host.c_str(), &parsed) != 1)
+        throw std::invalid_argument("endpoint host must be IPv4 address");
+    int port = 0;
+    for (char c : addr.substr(colon + 1)) {
+        if (c < '0' || c > '9')
+            throw std::invalid_argument("invalid endpoint port");
+        port = port * 10 + (c - '0');
+        if (port > 65535)
+            throw std::invalid_argument("endpoint port out of range");
+    }
+    if (port < 1)
+        throw std::invalid_argument("endpoint port must be 1..65535");
+    ep.port = port;
+    return ep;
+}
+
+inline std::vector<ReplEndpoint> parse_repl_peers_csv(View csv) {
+    if (csv.empty())
+        return {};
+    std::vector<ReplEndpoint> peers;
+    size_t pos = 0;
+    while (pos <= csv.size()) {
+        const size_t comma = csv.find(',', pos);
+        const View tok = comma == View::npos ? csv.substr(pos) : csv.substr(pos, comma - pos);
+        if (tok.empty())
+            throw std::invalid_argument("empty entry in --repl-peers");
+        auto ep = parse_repl_endpoint(tok, true);
+        for (const auto& existing : peers) {
+            if (existing.node_id == ep.node_id)
+                throw std::invalid_argument("duplicate peer node ID in --repl-peers");
+        }
+        peers.push_back(std::move(ep));
+        if (comma == View::npos)
+            break;
+        pos = comma + 1;
+    }
+    return peers;
+}
+
+inline std::string encode_repl_wire(ReplWireType type, View body) {
+    if (body.size() > (64u << 20))
+        throw std::length_error("replication wire frame exceeds 64 MiB");
+    std::string out;
+    out.reserve(5 + body.size());
+    detail::append_u8(out, static_cast<uint8_t>(type));
+    detail::append_u32(out, static_cast<uint32_t>(body.size()));
+    out.append(body.data(), body.size());
+    return out;
+}
+
+inline std::string encode_repl_hello(int node_id) {
+    std::string body;
+    detail::append_u32(body, static_cast<uint32_t>(node_id));
+    return encode_repl_wire(ReplWireType::hello, body);
+}
+
+inline std::string encode_repl_catchup_req(uint32_t partition_id, uint64_t epoch,
+                                           uint64_t after_lsn) {
+    std::string body;
+    detail::append_u32(body, partition_id);
+    detail::append_u64(body, epoch);
+    detail::append_u64(body, after_lsn);
+    return encode_repl_wire(ReplWireType::catchup_req, body);
+}
+
+// Per-owner lock-free-friendly inbox connecting the ReplTransport I/O thread
+// directly to a pinned BasicReactor owner thread (wakes owner via pipe fd).
+struct ReplOwnerQueue {
+    std::mutex mu;
+    int wake_fd = -1;
+    std::deque<ReplInboundEvent> events;
+    std::atomic<bool> has_work{false};
+
+    void set_wake_fd(int fd) {
+        std::lock_guard lock(mu);
+        wake_fd = fd;
+    }
+
+    void push(ReplInboundEvent ev) {
+        int fd = -1;
+        {
+            std::lock_guard lock(mu);
+            events.push_back(std::move(ev));
+            has_work.store(true, std::memory_order_release);
+            fd = wake_fd;
+        }
+        if (fd >= 0) {
+            char b = 1;
+            while (write(fd, &b, 1) < 0 && errno == EINTR) {}
+        }
+    }
+
+    size_t drain(std::vector<ReplInboundEvent>& out, size_t max_items = 64) {
+        if (!has_work.load(std::memory_order_acquire))
+            return 0;
+        std::lock_guard lock(mu);
+        size_t n = 0;
+        while (!events.empty() && n < max_items) {
+            out.push_back(std::move(events.front()));
+            events.pop_front();
+            ++n;
+        }
+        has_work.store(!events.empty(), std::memory_order_release);
+        return n;
+    }
+};
+
+// Background non-blocking TCP (or optional TLS 1.3 mTLS) replication transport.
+// Keeps the BasicReactor hot path free of socket syscalls/locks: reactors enqueue
+// framed bytes into an outbox and drain their dedicated ReplOwnerQueue on wakeup.
+class ReplTransport {
+    static constexpr size_t kMaxBuf = 16u << 20;
+    static constexpr int kSendFlags =
+#ifdef MSG_NOSIGNAL
+        MSG_NOSIGNAL;
+#else
+        0;
+#endif
+
+    struct OutboundMsg {
+        int target_node = 0; // 0 = broadcast to all configured peers
+        std::string wire;
+    };
+
+    struct Link {
+        int fd = -1;
+        int peer_id = 0;
+        bool outbound = false;
+        bool connecting = false;
+        bool ready = false;
+        std::string in;
+        std::string out;
+#ifdef TOWER_SERVER_TLS
+        bool tls_handshake = false;
+        short tls_wait = POLLIN;
+        size_t retry_write = 0;
+        std::unique_ptr<SSL, decltype(&SSL_free)> ssl{nullptr, SSL_free};
+#endif
+        ~Link() {
+#ifdef TOWER_SERVER_TLS
+            ssl.reset();
+#endif
+            if (fd >= 0)
+                close(fd);
+        }
+    };
+
+    int self_id_;
+    size_t shard_count_;
+    ReplEndpoint listen_ep_;
+    std::vector<ReplEndpoint> peers_;
+    std::vector<std::shared_ptr<ReplOwnerQueue>> queues_;
+    int listen_fd_ = -1;
+    int wakeup_[2]{-1, -1};
+
+    std::mutex out_mu_;
+    std::deque<OutboundMsg> outbox_;
+    std::atomic<bool> out_has_work_{false};
+
+#ifdef TOWER_SERVER_TLS
+    std::shared_ptr<SSL_CTX> server_ctx_;
+    std::shared_ptr<SSL_CTX> client_ctx_;
+    bool use_tls_ = false;
+#endif
+
+    std::jthread worker_;
+
+    static void set_nb_nodelay(int fd) {
+        if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+            throw std::runtime_error("repl transport nonblocking");
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    }
+
+    static int bind_listener(const ReplEndpoint& ep) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0)
+            throw std::runtime_error("repl transport socket");
+        set_nb_nodelay(fd);
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<uint16_t>(ep.port));
+        if (inet_pton(AF_INET, ep.host.c_str(), &addr.sin_addr) != 1) {
+            close(fd);
+            throw std::invalid_argument("invalid repl listen IPv4");
+        }
+        if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) || listen(fd, 64)) {
+            int err = errno;
+            close(fd);
+            throw std::runtime_error("repl transport bind/listen failed: " +
+                                     std::string(std::strerror(err)));
+        }
+        return fd;
+    }
+
+    void wake_io() {
+        char b = 1;
+        while (write(wakeup_[1], &b, 1) < 0 && errno == EINTR) {}
+    }
+
+#ifdef TOWER_SERVER_TLS
+    static std::shared_ptr<SSL_CTX> make_tls_ctx(const SSL_METHOD* method, const char* pem,
+                                                 const char* ca) {
+        std::shared_ptr<SSL_CTX> ctx(SSL_CTX_new(method), SSL_CTX_free);
+        if (!ctx || SSL_CTX_set_min_proto_version(ctx.get(), TLS1_3_VERSION) != 1 ||
+            SSL_CTX_set_num_tickets(ctx.get(), 0) != 1)
+            throw std::runtime_error("repl mTLS context setup failed");
+        SSL_CTX_set_session_cache_mode(ctx.get(), SSL_SESS_CACHE_OFF);
+        SSL_CTX_set_mode(ctx.get(), SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+        SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+        SSL_CTX_set_default_passwd_cb(ctx.get(), [](char*, int, int, void*) { return 0; });
+        if (SSL_CTX_use_certificate_chain_file(ctx.get(), pem) != 1 ||
+            SSL_CTX_use_PrivateKey_file(ctx.get(), pem, SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_check_private_key(ctx.get()) != 1 ||
+            SSL_CTX_load_verify_locations(ctx.get(), ca, nullptr) != 1)
+            throw std::runtime_error("invalid repl mTLS credentials");
+        return ctx;
+    }
+#endif
+
+    void route_frame(Link& link, ReplWireType type, View body) {
+        switch (type) {
+        case ReplWireType::hello: {
+            if (body.size() == 4) {
+                const uint32_t nid = detail::take_u32(body);
+                if (nid > 0 && nid <= static_cast<uint32_t>(std::numeric_limits<int>::max()))
+                    link.peer_id = static_cast<int>(nid);
+            }
+            return;
+        }
+        case ReplWireType::batch: {
+            auto decoded = ReplBatch::try_decode(body);
+            if (!decoded || decoded->partition_id >= shard_count_)
+                return;
+            frames_received.fetch_add(1, std::memory_order_relaxed);
+            ReplInboundEvent ev;
+            ev.from_node = link.peer_id;
+            ev.type = ReplWireType::batch;
+            ev.partition_id = decoded->partition_id;
+            ev.epoch = decoded->epoch;
+            ev.after_lsn = decoded->lsn;
+            ev.payload.assign(body.data(), body.size());
+            queues_[decoded->partition_id]->push(std::move(ev));
+            return;
+        }
+        case ReplWireType::ack: {
+            auto decoded = Ack::try_decode(body);
+            if (!decoded || decoded->partition_id >= shard_count_)
+                return;
+            frames_received.fetch_add(1, std::memory_order_relaxed);
+            ReplInboundEvent ev;
+            ev.from_node = decoded->node_id;
+            ev.type = ReplWireType::ack;
+            ev.partition_id = decoded->partition_id;
+            ev.epoch = decoded->epoch;
+            ev.after_lsn = decoded->lsn;
+            ev.payload.assign(body.data(), body.size());
+            queues_[decoded->partition_id]->push(std::move(ev));
+            return;
+        }
+        case ReplWireType::catchup_req: {
+            if (body.size() != 20 || link.peer_id <= 0)
+                return;
+            const uint32_t pid = detail::take_u32(body);
+            const uint64_t ep = detail::take_u64(body);
+            const uint64_t after = detail::take_u64(body);
+            if (pid >= shard_count_)
+                return;
+            ReplInboundEvent ev;
+            ev.from_node = link.peer_id;
+            ev.type = ReplWireType::catchup_req;
+            ev.partition_id = pid;
+            ev.epoch = ep;
+            ev.after_lsn = after;
+            queues_[pid]->push(std::move(ev));
+            return;
+        }
+        }
+    }
+
+    bool parse_link(Link& link) {
+        while (link.in.size() >= 5) {
+            View hdr(link.in.data(), 5);
+            const uint8_t raw_type = detail::take_u8(hdr);
+            const uint32_t len = detail::take_u32(hdr);
+            if (raw_type < 1 || raw_type > 4 || len > (64u << 20))
+                return false;
+            if (link.in.size() < 5u + len)
+                break;
+            View body(link.in.data() + 5, len);
+            route_frame(link, static_cast<ReplWireType>(raw_type), body);
+            link.in.erase(0, 5u + len);
+        }
+        return link.in.size() <= kMaxBuf;
+    }
+
+    bool pump_link(Link& link, short revents) {
+        if (revents & (POLLERR | POLLNVAL))
+            return false;
+        if (link.connecting) {
+            if (!(revents & (POLLOUT | POLLHUP)))
+                return true;
+            int err = 0;
+            socklen_t elen = sizeof(err);
+            if (getsockopt(link.fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err != 0)
+                return false;
+            link.connecting = false;
+#ifdef TOWER_SERVER_TLS
+            if (use_tls_) {
+                link.ssl.reset(SSL_new(client_ctx_.get()));
+                if (!link.ssl || SSL_set_fd(link.ssl.get(), link.fd) != 1)
+                    return false;
+                SSL_set_connect_state(link.ssl.get());
+                link.tls_handshake = true;
+                link.tls_wait = POLLOUT;
+                return true;
+            }
+#endif
+            link.ready = true;
+            link.out += encode_repl_hello(self_id_);
+        }
+#ifdef TOWER_SERVER_TLS
+        if (use_tls_ && link.tls_handshake) {
+            ERR_clear_error();
+            int rc = link.outbound ? SSL_connect(link.ssl.get()) : SSL_accept(link.ssl.get());
+            if (rc == 1) {
+                link.tls_handshake = false;
+                link.tls_wait = 0;
+                link.ready = true;
+                link.out += encode_repl_hello(self_id_);
+            } else {
+                int err = SSL_get_error(link.ssl.get(), rc);
+                if (err == SSL_ERROR_WANT_READ) {
+                    link.tls_wait = POLLIN;
+                    return true;
+                }
+                if (err == SSL_ERROR_WANT_WRITE) {
+                    link.tls_wait = POLLOUT;
+                    return true;
+                }
+                return false;
+            }
+        }
+        if (use_tls_) {
+            link.tls_wait = 0;
+            if (!link.out.empty()) {
+                ERR_clear_error();
+                const size_t chunk =
+                    link.retry_write ? std::min(link.retry_write, link.out.size()) : link.out.size();
+                int rc = SSL_write(link.ssl.get(), link.out.data(), static_cast<int>(chunk));
+                if (rc > 0) {
+                    link.retry_write = 0;
+                    link.out.erase(0, static_cast<size_t>(rc));
+                } else {
+                    int err = SSL_get_error(link.ssl.get(), rc);
+                    if (err == SSL_ERROR_WANT_WRITE || err == SSL_ERROR_WANT_READ) {
+                        link.retry_write = chunk;
+                        link.tls_wait = (err == SSL_ERROR_WANT_READ) ? POLLIN : POLLOUT;
+                    } else {
+                        return false;
+                    }
+                }
+            }
+            if (!link.retry_write && ((revents & (POLLIN | POLLHUP)) || SSL_pending(link.ssl.get()) > 0)) {
+                char buf[16384];
+                for (;;) {
+                    ERR_clear_error();
+                    int rc = SSL_read(link.ssl.get(), buf, sizeof(buf));
+                    if (rc > 0) {
+                        link.in.append(buf, static_cast<size_t>(rc));
+                        if (!parse_link(link))
+                            return false;
+                        if (SSL_pending(link.ssl.get()) == 0)
+                            break;
+                    } else {
+                        int err = SSL_get_error(link.ssl.get(), rc);
+                        if (err == SSL_ERROR_WANT_READ) {
+                            link.tls_wait |= POLLIN;
+                            break;
+                        }
+                        if (err == SSL_ERROR_WANT_WRITE) {
+                            link.tls_wait |= POLLOUT;
+                            break;
+                        }
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+#endif
+        if (revents & (POLLIN | POLLHUP)) {
+            char buf[16384];
+            for (;;) {
+                ssize_t n = recv(link.fd, buf, sizeof(buf), 0);
+                if (n > 0) {
+                    link.in.append(buf, static_cast<size_t>(n));
+                    if (!parse_link(link))
+                        return false;
+                } else if (n == 0) {
+                    return false;
+                } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break;
+                } else if (errno == EINTR) {
+                    continue;
+                } else {
+                    return false;
+                }
+            }
+        }
+        if (!link.out.empty()) {
+            while (!link.out.empty()) {
+                ssize_t n = send(link.fd, link.out.data(), link.out.size(), kSendFlags);
+                if (n > 0) {
+                    link.out.erase(0, static_cast<size_t>(n));
+                } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                    break;
+                } else if (n < 0 && errno == EINTR) {
+                    continue;
+                } else {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    std::unique_ptr<Link> start_connect(const ReplEndpoint& ep) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0)
+            return nullptr;
+        try {
+            set_nb_nodelay(fd);
+        } catch (...) {
+            close(fd);
+            return nullptr;
+        }
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<uint16_t>(ep.port));
+        if (inet_pton(AF_INET, ep.host.c_str(), &addr.sin_addr) != 1) {
+            close(fd);
+            return nullptr;
+        }
+        auto link = std::make_unique<Link>();
+        link->fd = fd;
+        link->peer_id = ep.node_id;
+        link->outbound = true;
+        int rc = connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+        if (rc == 0) {
+            link->connecting = false;
+#ifdef TOWER_SERVER_TLS
+            if (use_tls_) {
+                link->ssl.reset(SSL_new(client_ctx_.get()));
+                if (!link->ssl || SSL_set_fd(link->ssl.get(), fd) != 1)
+                    return nullptr;
+                SSL_set_connect_state(link->ssl.get());
+                link->tls_handshake = true;
+                link->tls_wait = POLLOUT;
+                return link;
+            }
+#endif
+            link->ready = true;
+            link->out += encode_repl_hello(self_id_);
+            return link;
+        }
+        if (errno == EINPROGRESS) {
+            link->connecting = true;
+            return link;
+        }
+        return nullptr;
+    }
+
+    void run(std::stop_token token) {
+        std::map<int, std::unique_ptr<Link>> outbound;
+        std::vector<std::unique_ptr<Link>> inbound;
+        auto last_connect = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+
+        while (!token.stop_requested()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_connect >= std::chrono::milliseconds(100)) {
+                last_connect = now;
+                for (const auto& ep : peers_) {
+                    if (ep.node_id == self_id_)
+                        continue;
+                    if (!outbound.contains(ep.node_id)) {
+                        if (auto link = start_connect(ep))
+                            outbound.emplace(ep.node_id, std::move(link));
+                    }
+                }
+            }
+
+            if (out_has_work_.load(std::memory_order_acquire)) {
+                std::deque<OutboundMsg> batch;
+                {
+                    std::lock_guard lock(out_mu_);
+                    batch.swap(outbox_);
+                    out_has_work_.store(false, std::memory_order_release);
+                }
+                for (auto& msg : batch) {
+                    if (msg.target_node == 0) {
+                        for (auto& [pid, link] : outbound) {
+                            if (link && link->ready && link->out.size() + msg.wire.size() <= kMaxBuf)
+                                link->out += msg.wire;
+                        }
+                    } else if (auto it = outbound.find(msg.target_node);
+                               it != outbound.end() && it->second && it->second->ready &&
+                               it->second->out.size() + msg.wire.size() <= kMaxBuf) {
+                        it->second->out += msg.wire;
+                    }
+                }
+            }
+
+            std::vector<pollfd> pfds;
+            pfds.push_back({listen_fd_, POLLIN, 0});
+            pfds.push_back({wakeup_[0], POLLIN, 0});
+            bool any_buffered = false;
+            std::vector<int> out_ids;
+            out_ids.reserve(outbound.size());
+            for (const auto& [pid, link] : outbound) {
+                short mask = 0;
+                if (link->connecting) {
+                    mask = POLLOUT;
+#ifdef TOWER_SERVER_TLS
+                } else if (use_tls_ && link->tls_handshake) {
+                    mask = link->tls_wait ? link->tls_wait : POLLOUT;
+                } else if (use_tls_) {
+                    if (link->tls_wait)
+                        mask |= link->tls_wait;
+                    if (!link->retry_write)
+                        mask |= POLLIN;
+                    if (!link->out.empty())
+                        mask |= POLLOUT;
+                    if (!link->retry_write && SSL_pending(link->ssl.get()) > 0)
+                        any_buffered = true;
+#endif
+                } else {
+                    mask = POLLIN;
+                    if (!link->out.empty())
+                        mask |= POLLOUT;
+                }
+                pfds.push_back({link->fd, mask, 0});
+                out_ids.push_back(pid);
+            }
+            const size_t polled_inbound = inbound.size();
+            for (const auto& link : inbound) {
+                short mask = 0;
+#ifdef TOWER_SERVER_TLS
+                if (use_tls_ && link->tls_handshake) {
+                    mask = link->tls_wait ? link->tls_wait : POLLIN;
+                } else if (use_tls_) {
+                    if (link->tls_wait)
+                        mask |= link->tls_wait;
+                    if (!link->retry_write)
+                        mask |= POLLIN;
+                    if (!link->out.empty())
+                        mask |= POLLOUT;
+                    if (!link->retry_write && SSL_pending(link->ssl.get()) > 0)
+                        any_buffered = true;
+                } else
+#endif
+                {
+                    mask = POLLIN;
+                    if (!link->out.empty())
+                        mask |= POLLOUT;
+                }
+                pfds.push_back({link->fd, mask, 0});
+            }
+
+            poll(pfds.data(), pfds.size(), any_buffered ? 0 : 2);
+
+            if (pfds[1].revents & POLLIN) {
+                char buf[256];
+                while (read(wakeup_[0], buf, sizeof(buf)) > 0) {}
+            }
+            if (pfds[0].revents & POLLIN) {
+                for (;;) {
+                    int fd = accept(listen_fd_, nullptr, nullptr);
+                    if (fd < 0)
+                        break;
+                    try {
+                        set_nb_nodelay(fd);
+                    } catch (...) {
+                        close(fd);
+                        continue;
+                    }
+                    auto link = std::make_unique<Link>();
+                    link->fd = fd;
+                    link->outbound = false;
+#ifdef TOWER_SERVER_TLS
+                    if (use_tls_) {
+                        link->ssl.reset(SSL_new(server_ctx_.get()));
+                        if (!link->ssl || SSL_set_fd(link->ssl.get(), fd) != 1)
+                            continue;
+                        SSL_set_accept_state(link->ssl.get());
+                        link->tls_handshake = true;
+                        link->tls_wait = POLLIN;
+                    } else
+#endif
+                    {
+                        link->ready = true;
+                        link->out += encode_repl_hello(self_id_);
+                    }
+                    inbound.push_back(std::move(link));
+                }
+            }
+
+            size_t idx = 2;
+            for (int pid : out_ids) {
+                short rev = pfds[idx++].revents;
+                auto it = outbound.find(pid);
+                if (it != outbound.end() && !pump_link(*it->second, rev))
+                    outbound.erase(it);
+            }
+            for (size_t pfd_i = 0, in_i = 0; pfd_i < polled_inbound; ++pfd_i) {
+                short rev = pfds[idx + pfd_i].revents;
+                if (!pump_link(*inbound[in_i], rev))
+                    inbound.erase(inbound.begin() + static_cast<ptrdiff_t>(in_i));
+                else
+                    ++in_i;
+            }
+        }
+    }
+
+  public:
+    std::atomic<uint64_t> frames_sent{0};
+    std::atomic<uint64_t> frames_received{0};
+
+    ReplTransport(int self_id, size_t shard_count, ReplEndpoint listen_ep,
+                  std::vector<ReplEndpoint> peers)
+        : self_id_(self_id), shard_count_(shard_count), listen_ep_(std::move(listen_ep)),
+          peers_(std::move(peers)) {
+        if (self_id_ <= 0 || shard_count_ == 0)
+            throw std::invalid_argument("invalid ReplTransport config");
+        if (pipe(wakeup_))
+            throw std::runtime_error("repl transport wakeup pipe");
+        if (fcntl(wakeup_[0], F_SETFL, O_NONBLOCK) || fcntl(wakeup_[1], F_SETFL, O_NONBLOCK)) {
+            close(wakeup_[0]);
+            close(wakeup_[1]);
+            throw std::runtime_error("repl transport wakeup nonblocking");
+        }
+#ifdef TOWER_SERVER_TLS
+        const char* pem = std::getenv("TOWER_PEER_PEM");
+        const char* ca = std::getenv("TOWER_PEER_CA");
+        if (pem && *pem) {
+            if (!ca || !*ca) {
+                close(wakeup_[0]);
+                close(wakeup_[1]);
+                throw std::invalid_argument("TOWER_PEER_PEM requires TOWER_PEER_CA");
+            }
+            server_ctx_ = make_tls_ctx(TLS_server_method(), pem, ca);
+            client_ctx_ = make_tls_ctx(TLS_client_method(), pem, ca);
+            use_tls_ = true;
+        }
+#endif
+        queues_.reserve(shard_count_);
+        for (size_t i = 0; i < shard_count_; ++i)
+            queues_.push_back(std::make_shared<ReplOwnerQueue>());
+        try {
+            listen_fd_ = bind_listener(listen_ep_);
+        } catch (...) {
+            close(wakeup_[0]);
+            close(wakeup_[1]);
+            throw;
+        }
+    }
+
+    ~ReplTransport() {
+        stop();
+        if (listen_fd_ >= 0)
+            close(listen_fd_);
+        if (wakeup_[0] >= 0)
+            close(wakeup_[0]);
+        if (wakeup_[1] >= 0)
+            close(wakeup_[1]);
+    }
+
+    void attach_owner(size_t owner, int wake_fd) {
+        if (owner >= queues_.size())
+            throw std::out_of_range("invalid repl owner index");
+        queues_[owner]->set_wake_fd(wake_fd);
+    }
+
+    ReplOwnerQueue& queue(size_t owner) { return *queues_.at(owner); }
+    bool tls_enabled() const noexcept {
+#ifdef TOWER_SERVER_TLS
+        return use_tls_;
+#else
+        return false;
+#endif
+    }
+
+    void start() {
+        if (!worker_.joinable())
+            worker_ = std::jthread([this](std::stop_token token) { run(token); });
+    }
+
+    void stop() {
+        if (worker_.joinable()) {
+            worker_.request_stop();
+            wake_io();
+            worker_.join();
+        }
+    }
+
+    void broadcast_batch(View encoded_batch) {
+        auto wire = encode_repl_wire(ReplWireType::batch, encoded_batch);
+        {
+            std::lock_guard lock(out_mu_);
+            outbox_.push_back(OutboundMsg{0, std::move(wire)});
+            out_has_work_.store(true, std::memory_order_release);
+        }
+        frames_sent.fetch_add(1, std::memory_order_relaxed);
+        wake_io();
+    }
+
+    void send_batch_to(int target_node, View encoded_batch) {
+        auto wire = encode_repl_wire(ReplWireType::batch, encoded_batch);
+        {
+            std::lock_guard lock(out_mu_);
+            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
+            out_has_work_.store(true, std::memory_order_release);
+        }
+        frames_sent.fetch_add(1, std::memory_order_relaxed);
+        wake_io();
+    }
+
+    void send_ack(int target_node, const Ack& ack) {
+        auto wire = encode_repl_wire(ReplWireType::ack, ack.encode());
+        {
+            std::lock_guard lock(out_mu_);
+            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
+            out_has_work_.store(true, std::memory_order_release);
+        }
+        frames_sent.fetch_add(1, std::memory_order_relaxed);
+        wake_io();
+    }
+
+    void send_catchup_req(int target_node, uint32_t partition_id, uint64_t epoch,
+                          uint64_t after_lsn) {
+        auto wire = encode_repl_catchup_req(partition_id, epoch, after_lsn);
+        {
+            std::lock_guard lock(out_mu_);
+            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
+            out_has_work_.store(true, std::memory_order_release);
+        }
+        wake_io();
+    }
+};
+
+} // namespace tower::repl

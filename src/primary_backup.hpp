@@ -325,6 +325,59 @@ struct Ack {
     uint32_t partition_id = 0;
 
     bool operator==(const Ack&) const = default;
+
+    // Deterministic binary wire codec: [magic:7][durable:1][node_id:4][partition_id:4][epoch:8][lsn:8][crc32c:4][hash:8]
+    static constexpr std::string_view magic = "TWRACK1";
+    static constexpr size_t header_bytes = 32;
+    static constexpr size_t trailer_bytes = 12;
+    static constexpr size_t encoded_bytes = header_bytes + trailer_bytes;
+
+    std::string encode() const {
+        if (node_id <= 0)
+            throw std::invalid_argument("Ack requires positive node_id");
+        std::string out;
+        out.reserve(encoded_bytes);
+        out.append(magic.data(), magic.size());
+        detail::append_u8(out, durable ? 1u : 0u);
+        detail::append_u32(out, static_cast<uint32_t>(node_id));
+        detail::append_u32(out, partition_id);
+        detail::append_u64(out, epoch);
+        detail::append_u64(out, lsn);
+        detail::seal_trailer(out);
+        return out;
+    }
+
+    static Ack decode(View data) {
+        if (data.size() != encoded_bytes)
+            throw std::runtime_error("invalid Ack frame length");
+        if (!data.starts_with(magic))
+            throw std::runtime_error("invalid Ack magic");
+        detail::verify_and_strip_trailer(data);
+        data.remove_prefix(magic.size());
+        const uint8_t dur = detail::take_u8(data);
+        if (dur > 1u)
+            throw std::runtime_error("invalid Ack durable flag");
+        const uint32_t nid = detail::take_u32(data);
+        if (nid == 0 || nid > static_cast<uint32_t>(std::numeric_limits<int>::max()))
+            throw std::runtime_error("invalid Ack node_id");
+        Ack out;
+        out.durable = (dur == 1u);
+        out.node_id = static_cast<int>(nid);
+        out.partition_id = detail::take_u32(data);
+        out.epoch = detail::take_u64(data);
+        out.lsn = detail::take_u64(data);
+        if (!data.empty())
+            throw std::runtime_error("trailing bytes in Ack frame");
+        return out;
+    }
+
+    static std::optional<Ack> try_decode(View data) {
+        try {
+            return decode(data);
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+    }
 };
 
 using ReplAck = Ack;

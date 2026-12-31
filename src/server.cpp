@@ -117,6 +117,9 @@ struct Server {
     std::unique_ptr<Device> device;
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Reactor> reactor;
+    std::shared_ptr<repl::ReplTransport> repl_transport;
+    std::map<uint32_t, int> repl_primary_of_part; // backup tracking for catchup requests
+    std::vector<repl::ReplInboundEvent> repl_drain_buf;
     // Stable across asynchronous reads, publication and origin disconnects.
     struct Delivery {
         size_t origin;
@@ -163,6 +166,18 @@ struct Server {
             return "-ERR replication not enabled\r\n";
         const std::string op = upper(a[0]);
         try {
+            if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled() &&
+                op == "TOWER.REPL.CATCHUP") {
+                if (a.size() != 3 || !repl_transport)
+                    return "-ERR TOWER.REPL.CATCHUP requires <peer_id> <after_lsn> and --repl-listen\r\n";
+                const int peer_id = static_cast<int>(number(a[1], 0x7fffffff));
+                const uint64_t after_lsn = a[2] == "0" ? 0 : number(a[2], std::numeric_limits<uint64_t>::max());
+                const auto* rep = reactor->repl_replica();
+                repl_transport->send_catchup_req(peer_id, static_cast<uint32_t>(owner),
+                                                 rep ? rep->current_epoch() : cfg.repl_epoch,
+                                                 after_lsn);
+                return "+OK\r\n";
+            }
             if (op == "TOWER.REPL.STATS") {
                 if (a.size() > 2)
                     return "-ERR wrong number of arguments for 'TOWER.REPL.STATS'\r\n";
@@ -193,6 +208,11 @@ struct Server {
                 kv("lease_read_rejects", rs.lease_read_rejects);
                 kv("pending_replies", rs.pending_replies);
                 kv("delta_catchups", rs.delta_catchups);
+                if (repl_transport) {
+                    kv("repl_tls", repl_transport->tls_enabled() ? 1 : 0);
+                    kv("transport_sent", repl_transport->frames_sent.load(std::memory_order_relaxed));
+                    kv("transport_received", repl_transport->frames_received.load(std::memory_order_relaxed));
+                }
                 return bulk(s);
             }
             if (op == "TOWER.REPL.RENEW") {
@@ -251,6 +271,48 @@ struct Server {
             }
         }
         return ok;
+    }
+    void drain_repl_inbound() {
+        if (!repl_transport || !reactor || !reactor->repl_enabled())
+            return;
+        repl_drain_buf.clear();
+        if (!repl_transport->queue(owner).drain(repl_drain_buf, 64))
+            return;
+        for (const auto& ev : repl_drain_buf) {
+            switch (ev.type) {
+            case repl::ReplWireType::batch: {
+                auto res = reactor->apply_repl_batch(ev.payload);
+                if (res.ok() && res.ack && ev.from_node > 0) {
+                    repl_primary_of_part[ev.partition_id] = ev.from_node;
+                    repl_transport->send_ack(ev.from_node, *res.ack);
+                } else if (res.status == repl::ApplyStatus::out_of_order_lsn && ev.from_node > 0) {
+                    const auto* rep = reactor->repl_replica();
+                    if (rep) {
+                        repl_transport->send_catchup_req(ev.from_node, ev.partition_id,
+                                                         rep->current_epoch(), rep->last_lsn());
+                    }
+                }
+                break;
+            }
+            case repl::ReplWireType::ack: {
+                if (auto ack = repl::Ack::try_decode(ev.payload))
+                    (void)reactor->on_repl_ack(*ack);
+                break;
+            }
+            case repl::ReplWireType::catchup_req: {
+                if (ev.from_node > 0) {
+                    auto slice = reactor->catchup_repl_tail(ev.after_lsn);
+                    if (slice.status == repl::TailStatus::ok) {
+                        for (const auto& frame : slice.frames)
+                            repl_transport->send_batch_to(ev.from_node, frame);
+                    }
+                }
+                break;
+            }
+            case repl::ReplWireType::hello:
+                break;
+            }
+        }
     }
     void receive(size_t budget) {
         while (budget--) {
@@ -422,8 +484,12 @@ struct Server {
         }
         if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled() &&
             op.starts_with("TOWER.REPL.")) {
-            if (group && op == "TOWER.REPL.STATS" && a.size() == 2) {
-                const size_t target_owner = shard(a[1]);
+            if (group && (op == "TOWER.REPL.STATS" || op == "TOWER.REPL.CATCHUP") &&
+                ((op == "TOWER.REPL.STATS" && a.size() == 2) ||
+                 (op == "TOWER.REPL.CATCHUP" && a.size() == 4))) {
+                const size_t target_owner = op == "TOWER.REPL.STATS" ? shard(a[1]) : shard(a[3]);
+                if (op == "TOWER.REPL.CATCHUP")
+                    a.pop_back();
                 if (target_owner != owner) {
                     auto& destination = group->inboxes[target_owner];
                     if (cfg.reply_slots) {
@@ -925,6 +991,11 @@ struct Server {
             if (existing && existing != cfg.shards)
                 throw std::runtime_error("incomplete shard set");
         }
+        if (cfg.reactor && cfg.repl_node_id > 0 && !cfg.repl_listen.empty()) {
+            repl_transport = std::make_shared<repl::ReplTransport>(
+                cfg.repl_node_id, cfg.shards, repl::parse_repl_endpoint(cfg.repl_listen, false),
+                cfg.repl_peers);
+        }
         if (cfg.reactor && cfg.shards > 1) {
 #ifdef __linux__
             cpu_set_t allowed;
@@ -988,6 +1059,7 @@ struct Server {
                         try {
                             Server shard{cfg, &peers, i, &peers.inboxes[i]};
                             shard.requests = requests;
+                            shard.repl_transport = repl_transport;
 #ifdef TOWER_GAP_CLOCK
                             shard.poll_gaps = &gaps.samples()[i];
                             if (!resources.samples().empty())
@@ -1149,6 +1221,11 @@ struct Server {
         }
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), opt,
                                             ReactorClock{cfg.trace_reclaim_cpu});
+        if (repl_transport && reactor->repl_enabled()) {
+            reactor->set_repl_send([this](uint32_t /*pid*/, View encoded_frame) {
+                repl_transport->broadcast_batch(encoded_frame);
+            });
+        }
         if (cfg.sector_gets)
             reactor->enable_sector_gets();
         if (cfg.share_gets)
@@ -1232,6 +1309,8 @@ struct Server {
         if (group) {
             if (cfg.reply_slots)
                 slot_deliveries.reserve(Inbox::limit);
+            if (repl_transport)
+                repl_transport->attach_owner(owner, inbox->event[1]);
 #ifdef __linux__
             inbox->cpu = sched_getcpu();
             if (inbox->cpu < 0)
@@ -1239,8 +1318,18 @@ struct Server {
 #endif
             snapshot();
             group->fence.arrive_and_wait();
+        } else if (repl_transport) {
+            if (wake[0] < 0) {
+                if (pipe(wake))
+                    throw std::runtime_error("repl wake pipe");
+                nonblocking(wake[0]);
+                nonblocking(wake[1]);
+            }
+            repl_transport->attach_owner(0, wake[1]);
         }
         if (!owner) {
+            if (repl_transport)
+                repl_transport->start();
             if (listen(listener, 128))
                 throw std::runtime_error("listen failed");
             std::cout << "TowerDB ready "
@@ -1294,8 +1383,11 @@ struct Server {
                 started = steady_clock::now();
             if (watch)
                 watch->mark('S'); // prior socket service through this turn
-            if (reactor)
+            if (reactor) {
+                if (repl_transport)
+                    drain_repl_inbound();
                 reactor->advance();
+            }
             if (watch)
                 watch->mark('A');
             const bool accepting = !cfg.rotate_accept ||
@@ -1418,6 +1510,8 @@ struct Server {
                 char buf[512];
                 while (read(wake[0], buf, sizeof(buf)) > 0) {
                 }
+                if (repl_transport)
+                    drain_repl_inbound();
             }
 #if defined(TOWER_SERVER_TLS) && defined(__linux__)
             // One return per turn bounds the cost of a burst. The worker
@@ -1455,7 +1549,11 @@ struct Server {
                 reactor->timing.active.add((before_poll - started) +
                                            (steady_clock::now() - after_poll));
         }
+        if (group && repl_transport && !owner)
+            repl_transport->stop();
         if (group) {
+            if (repl_transport)
+                repl_transport->attach_owner(owner, -1);
             // No producer can enqueue after the fence. Drain all previously
             // accepted requests before the last commit and before pipes close.
             group->fence.arrive_and_wait();
@@ -1466,6 +1564,10 @@ struct Server {
         }
         if (reactor)
             reactor->shutdown();
+        if (repl_transport && !group)
+            repl_transport->attach_owner(0, -1);
+        if (repl_transport && !owner)
+            repl_transport->stop();
         if (group) {
             snapshot();
             deliver();
@@ -1480,6 +1582,9 @@ struct Server {
             close(fd);
         workers.clear();
         if (!reactor) {
+            close(wake[0]);
+            close(wake[1]);
+        } else if (repl_transport && !group && wake[0] >= 0) {
             close(wake[0]);
             close(wake[1]);
         }

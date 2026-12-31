@@ -3,6 +3,7 @@
 #include "engine.hpp"
 #include "namespace_config.hpp"
 #include "reactor.hpp"
+#include "repl_transport.hpp"
 #include "reply_pass.hpp"
 #ifdef TOWER_PUBLICATION_CUT
 #include "publication_cut.hpp"
@@ -105,6 +106,8 @@ struct Config {
     uint64_t repl_lease_ms = 500;
     repl::ReplicaRole repl_role = repl::ReplicaRole::primary;
     std::vector<int> repl_isr;
+    std::string repl_listen;
+    std::vector<repl::ReplEndpoint> repl_peers;
     bool read_only() const { return !recovery_id.empty(); }
 };
 inline Config options(int argc, char** argv) {
@@ -504,6 +507,12 @@ inline Config options(int argc, char** argv) {
         } else if (k == "--repl-isr") {
             repl_flags_set = true;
             c.repl_isr = parse_node_id_csv(v);
+        } else if (k == "--repl-listen") {
+            repl_flags_set = true;
+            c.repl_listen = v;
+        } else if (k == "--repl-peers") {
+            repl_flags_set = true;
+            c.repl_peers = repl::parse_repl_peers_csv(v);
         } else if (k == "--durability")
             c.mode = v;
 #ifdef TOWER_SPDK
@@ -725,6 +734,10 @@ inline Config options(int argc, char** argv) {
             throw std::invalid_argument("--repl-lease-ms must be between 50 and 30000");
         if (c.repl_isr.empty())
             c.repl_isr.push_back(c.repl_node_id);
+        if (!c.repl_listen.empty())
+            (void)repl::parse_repl_endpoint(c.repl_listen, false);
+        if (!c.repl_peers.empty() && c.repl_listen.empty())
+            throw std::invalid_argument("--repl-peers requires --repl-listen");
     }
     if (!c.config_file.empty())
         c.namespaces = NamespaceTable::load_file(c.config_file);

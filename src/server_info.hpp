@@ -936,6 +936,13 @@
             field("repl_lease_read_rejects", rs.lease_read_rejects);
             field("repl_pending_replies", rs.pending_replies);
             field("repl_delta_catchups", rs.delta_catchups);
+            if (repl_transport) {
+                field("repl_transport_tls", repl_transport->tls_enabled() ? 1 : 0);
+                field("repl_frames_sent",
+                      repl_transport->frames_sent.load(std::memory_order_relaxed));
+                field("repl_frames_received",
+                      repl_transport->frames_received.load(std::memory_order_relaxed));
+            }
         }
         s += cfg.namespaces.info_summary();
         if (profile) {
