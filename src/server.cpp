@@ -55,6 +55,7 @@ using namespace tower;
 using namespace std::chrono;
 namespace {
 std::atomic<bool> stopping = false;
+std::atomic<bool> reload_tls_requested = false;
 #ifndef TOWER_SEASTAR
 // Block before creating any workers. Even a lock-free atomic store inside
 // an asynchronous handler can re-enter a sanitizer runtime lock.
@@ -63,25 +64,34 @@ std::jthread wait_for_shutdown() {
     sigemptyset(&signals);
     sigaddset(&signals, SIGINT);
     sigaddset(&signals, SIGTERM);
+    sigaddset(&signals, SIGHUP);
     if (int rc = pthread_sigmask(SIG_BLOCK, &signals, nullptr))
         throw std::system_error(rc, std::generic_category(), "block termination signals");
     // A parent shell may have launched the server with SIGINT ignored.
     signal(SIGINT, SIG_DFL);
     signal(SIGTERM, SIG_DFL);
+    signal(SIGHUP, SIG_DFL);
     return std::jthread([signals](std::stop_token token) {
         // Startup errors must also release this thread. Keep the wakeup
         // directed at this waiter, including when stop precedes sigwait.
         std::stop_callback wake(token, [self = pthread_self()] { pthread_kill(self, SIGTERM); });
-        int received;
-        int rc;
-        do {
-            rc = sigwait(&signals, &received);
-        } while (rc == EINTR);
-        if (rc) {
-            std::cerr << "sigwait failed: " << rc << std::endl;
-            std::_Exit(2);
+        for (;;) {
+            int received = 0;
+            int rc;
+            do {
+                rc = sigwait(&signals, &received);
+            } while (rc == EINTR);
+            if (rc) {
+                std::cerr << "sigwait failed: " << rc << std::endl;
+                std::_Exit(2);
+            }
+            if (received == SIGHUP) {
+                reload_tls_requested.store(true, std::memory_order_release);
+                continue;
+            }
+            stopping = true;
+            break;
         }
-        stopping = true;
     });
 }
 #endif
@@ -92,6 +102,8 @@ struct Server {
     ReactorGroup* group = nullptr;
     size_t owner = 0;
     Inbox* inbox = nullptr;
+    explicit Server(const Config& c, ReactorGroup* g = nullptr, size_t o = 0, Inbox* in = nullptr)
+        : cfg(c), group(g), owner(o), inbox(in) {}
     std::vector<std::unique_ptr<Worker>> workers;
 #ifdef TOWER_SERVER_TLS
     NativeTls::Context tls_context;
@@ -142,6 +154,15 @@ struct Server {
     bool repl_force_live_catchup = false;
     int wake_write_fd = -1;
     std::set<int> readonly_clients;
+    std::map<int, const AclUser*> client_acls;
+    struct PendingBackup {
+        bool is_import = false;
+        bool has_local = false;
+        ReplyTarget local_target;
+        std::vector<std::future<std::string>> remotes;
+        std::promise<std::string> done;
+    };
+    std::list<PendingBackup> pending_backups;
     std::map<uint32_t, int> repl_primary_of_part; // backup tracking for catchup requests
     std::vector<repl::ReplInboundEvent> repl_drain_buf;
     // Stable across asynchronous reads, publication and origin disconnects.
@@ -567,6 +588,16 @@ struct Server {
                         return execute(*engine, cmd, now_ms(), ro_resp3,
                                        cfg.namespaces.empty() ? nullptr : &cfg.namespaces);
                     });
+            } else if (reactor && !job->args.empty() && job->args[0] == "TOWER.BACKUP.EXPORT_SHARD") {
+                accepted = reactor->dispatch(target, job->args, false, false,
+                                             [this] { return exec_local_backup_export(false); });
+            } else if (reactor && !job->args.empty() && job->args[0] == "TOWER.BACKUP.IMPORT_SHARD" &&
+                       job->args.size() == 2) {
+                std::string frame = job->args[1];
+                accepted = reactor->dispatch(target, job->args, false, false,
+                                             [this, frame = std::move(frame)] {
+                                                 return exec_local_backup_import(frame);
+                                             });
             } else if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled() &&
                 !job->args.empty() && upper(job->args[0]).starts_with("TOWER.REPL.")) {
                 Args cmd = job->args;
@@ -588,6 +619,208 @@ struct Server {
         }
         deliver();
     }
+    static std::vector<std::string> export_engine_backup_frames(Engine& eng, uint32_t partition_id,
+                                                                uint64_t epoch, uint64_t now) {
+        while (eng.copying())
+            eng.maintain(now, 64);
+        eng.commit();
+
+        constexpr size_t kMaxChunkBytes = 48 * 1024;
+        constexpr size_t kMaxChunkRecords = 512;
+        std::vector<std::string> frames;
+        repl::LivePartitionChunk current;
+        current.partition_id = partition_id;
+        current.epoch = epoch ? epoch : 1;
+        current.base_lsn = 0;
+        current.chunk_index = 0;
+        current.final_chunk = false;
+        size_t est_bytes = repl::LivePartitionChunk::min_encoded_bytes;
+
+        eng.visit_committed([&](const Record& r) {
+            if (r.deleted || (r.expires && r.expires <= now))
+                return;
+            const size_t rec_bytes = 14 + r.key.size() + r.value.size();
+            if (!current.records.empty() &&
+                (current.records.size() >= kMaxChunkRecords || est_bytes + rec_bytes > kMaxChunkBytes)) {
+                frames.push_back(current.encode());
+                current.records.clear();
+                ++current.chunk_index;
+                est_bytes = repl::LivePartitionChunk::min_encoded_bytes;
+            }
+            current.records.push_back(r);
+            est_bytes += rec_bytes;
+        });
+
+        current.final_chunk = true;
+        frames.push_back(current.encode());
+        return frames;
+    }
+    static std::string pack_backup_frames_internal(const std::vector<std::string>& frames) {
+        std::string out;
+        auto append_u32 = [&](uint32_t v) {
+            for (int i = 0; i < 4; ++i)
+                out.push_back(static_cast<char>((v >> (8 * i)) & 0xFF));
+        };
+        append_u32(static_cast<uint32_t>(frames.size()));
+        for (const auto& f : frames) {
+            append_u32(static_cast<uint32_t>(f.size()));
+            out.append(f);
+        }
+        return out;
+    }
+    static bool unpack_backup_frames_internal(View blob, std::vector<std::string>& out) {
+        if (blob.size() < 4)
+            return false;
+        auto take_u32 = [&]() -> uint32_t {
+            uint32_t v = 0;
+            for (int i = 0; i < 4; ++i)
+                v |= static_cast<uint32_t>(static_cast<unsigned char>(blob[i])) << (8 * i);
+            blob.remove_prefix(4);
+            return v;
+        };
+        const uint32_t n = take_u32();
+        for (uint32_t i = 0; i < n; ++i) {
+            if (blob.size() < 4)
+                return false;
+            const uint32_t len = take_u32();
+            if (blob.size() < len)
+                return false;
+            out.emplace_back(blob.substr(0, len));
+            blob.remove_prefix(len);
+        }
+        return blob.empty();
+    }
+    static std::string encode_backup_resp_array(const std::vector<std::string>& frames) {
+        std::string out = "*" + std::to_string(frames.size()) + "\r\n";
+        for (const auto& f : frames)
+            out += bulk(f);
+        return out;
+    }
+    std::string exec_local_backup_export(bool as_resp) {
+        try {
+            uint64_t ep = 1;
+            if (reactor && reactor->repl_enabled() && reactor->repl_replica())
+                ep = std::max<uint64_t>(1, reactor->repl_replica()->current_epoch());
+            auto frames = export_engine_backup_frames(*engine, static_cast<uint32_t>(owner), ep, now_ms());
+            return as_resp ? encode_backup_resp_array(frames) : pack_backup_frames_internal(frames);
+        } catch (const std::exception& e) {
+            return std::string("-ERR ") + e.what() + "\r\n";
+        }
+    }
+    std::string exec_local_backup_import(View raw_frame) {
+        try {
+            auto chunk = repl::LivePartitionChunk::decode(raw_frame);
+            const uint64_t now = now_ms();
+            int64_t imported = 0;
+            for (auto& rec : chunk.records) {
+                if (rec.expires && rec.expires <= now)
+                    continue;
+                engine->put(std::move(rec));
+                ++imported;
+            }
+            engine->commit();
+            return integer(imported);
+        } catch (const Full& failure) {
+            return failure.limit == Full::Limit::keys
+                       ? "-OOM key capacity reached\r\n"
+                       : "-OOM storage capacity reached\r\n";
+        } catch (const std::exception& e) {
+            return std::string("-ERR ") + e.what() + "\r\n";
+        }
+    }
+    bool poll_pending_backups() {
+        bool completed_any = false;
+        for (auto it = pending_backups.begin(); it != pending_backups.end();) {
+            auto& pb = *it;
+            if (pb.has_local && pb.local_target.awaiting_reply) {
+                ++it;
+                continue;
+            }
+            bool all_ready = true;
+            for (auto& f : pb.remotes) {
+                if (f.wait_for(seconds(0)) != std::future_status::ready) {
+                    all_ready = false;
+                    break;
+                }
+            }
+            if (!all_ready) {
+                ++it;
+                continue;
+            }
+            std::vector<std::string> parts;
+            if (pb.has_local)
+                parts.push_back(std::move(pb.local_target.output));
+            for (auto& f : pb.remotes)
+                parts.push_back(f.get());
+
+            std::string error;
+            for (const auto& p : parts) {
+                if (!p.empty() && p[0] == '-') {
+                    error = p;
+                    break;
+                }
+            }
+            if (!error.empty()) {
+                pb.done.set_value(std::move(error));
+            } else if (!pb.is_import) {
+                std::vector<std::string> frames;
+                bool ok = true;
+                for (const auto& p : parts) {
+                    if (!unpack_backup_frames_internal(p, frames)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                pb.done.set_value(ok ? encode_backup_resp_array(frames)
+                                     : "-ERR corrupt internal backup shard payload\r\n");
+            } else {
+                int64_t total = 0;
+                bool ok = true;
+                for (const auto& p : parts) {
+                    if (p.size() < 4 || p.front() != ':') {
+                        ok = false;
+                        break;
+                    }
+                    int64_t v = 0;
+                    const char* start = p.data() + 1;
+                    const char* end = p.data() + p.size();
+                    while (end > start && (end[-1] == '\r' || end[-1] == '\n'))
+                        --end;
+                    auto r = std::from_chars(start, end, v);
+                    if (r.ec != std::errc{} || r.ptr != end) {
+                        ok = false;
+                        break;
+                    }
+                    total += v;
+                }
+                pb.done.set_value(ok ? integer(total)
+                                     : "-ERR invalid shard import reply\r\n");
+            }
+            completed_any = true;
+            it = pending_backups.erase(it);
+        }
+        return completed_any;
+    }
+    static bool is_single_key_acl_op(View op) {
+        return op == "GET" || op == "GETMETA" || op == "TTL" || op == "PTTL" || op == "SET" ||
+               op == "INCR" || op == "DECR" || op == "INCRBY" || op == "DECRBY" ||
+               op == "EXPIRE" || op == "PEXPIRE" || op == "PERSIST" || op == "GETDEL" ||
+               op == "INCRLIMIT" || op == "TOUCHTTL" || op == "CAS";
+    }
+    bool acl_permits(const AclUser& user, View op, const Args& a) const {
+        if (auto stride = multi_key_stride(op)) {
+            if (a.size() <= 1)
+                return cfg.namespaces.allows_command(user, op);
+            for (size_t i = 1; i < a.size(); i += stride) {
+                if (!cfg.namespaces.allows_command(user, op, a[i]))
+                    return false;
+            }
+            return true;
+        }
+        if (is_single_key_acl_op(op) && a.size() >= 2)
+            return cfg.namespaces.allows_command(user, op, a[1]);
+        return cfg.namespaces.allows_command(user, op);
+    }
     bool matches_password(View candidate) const {
 #ifdef TOWER_SERVER_TLS
         if (tls_context)
@@ -603,6 +836,52 @@ struct Server {
         if (inbox)
             inbox->commands = commands;
         if (op == "AUTH") {
+            if (cfg.namespaces.has_acls()) {
+                if (a.size() == 3) {
+                    if (const auto* u = cfg.namespaces.authenticate(a[1], a[2])) {
+#ifdef TOWER_SERVER_TLS
+                        if (client.tls)
+                            client.tls->authenticated();
+#endif
+                        client.auth = true;
+                        client_acls[fd] = u;
+                        out += "+OK\r\n";
+                    } else if (!password.empty() && a[1] == "default" && matches_password(a[2])) {
+#ifdef TOWER_SERVER_TLS
+                        if (client.tls)
+                            client.tls->authenticated();
+#endif
+                        client.auth = true;
+                        client_acls.erase(fd);
+                        out += "+OK\r\n";
+                    } else {
+                        out += "-WRONGPASS invalid username-password pair or user is disabled.\r\n";
+                    }
+                } else if (a.size() == 2) {
+                    if (!password.empty() && matches_password(a[1])) {
+#ifdef TOWER_SERVER_TLS
+                        if (client.tls)
+                            client.tls->authenticated();
+#endif
+                        client.auth = true;
+                        client_acls.erase(fd);
+                        out += "+OK\r\n";
+                    } else if (const auto* u = cfg.namespaces.authenticate("default", a[1])) {
+#ifdef TOWER_SERVER_TLS
+                        if (client.tls)
+                            client.tls->authenticated();
+#endif
+                        client.auth = true;
+                        client_acls[fd] = u;
+                        out += "+OK\r\n";
+                    } else {
+                        out += "-WRONGPASS invalid credentials\r\n";
+                    }
+                } else {
+                    out += "-ERR wrong number of arguments for 'AUTH'\r\n";
+                }
+                return;
+            }
             if (password.empty())
                 out += "-ERR password not configured\r\n";
             else if ((a.size() == 2 || (a.size() == 3 && a[1] == "default")) &&
@@ -617,7 +896,19 @@ struct Server {
                 out += "-WRONGPASS invalid credentials\r\n";
             return;
         }
-        if (!password.empty() && !client.auth) {
+        if (cfg.namespaces.has_acls()) {
+            if (!client.auth) {
+                if (op != "HELLO" && op != "PING" && op != "QUIT") {
+                    out += "-NOAUTH Authentication required.\r\n";
+                    return;
+                }
+            } else if (auto it = client_acls.find(fd); it != client_acls.end() && it->second) {
+                if (!acl_permits(*it->second, op, a)) {
+                    out += "-NOPERM this user has no permissions to run this command or access this key\r\n";
+                    return;
+                }
+            }
+        } else if (!password.empty() && !client.auth) {
             out += "-NOAUTH Authentication required\r\n";
             return;
         }
@@ -833,6 +1124,64 @@ struct Server {
             }
             return;
         }
+        if (op == "TOWER.TLS.RELOAD") {
+            if (a.size() != 1) {
+                out += "-ERR wrong number of arguments for 'TOWER.TLS.RELOAD'\r\n";
+                return;
+            }
+#ifdef TOWER_SERVER_TLS
+            if (!tls_context) {
+                out += "-ERR tls not enabled\r\n";
+                return;
+            }
+            out += tls_context->reload() ? "+OK\r\n" : "-ERR tls reload failed\r\n";
+#else
+            out += "-ERR tls not enabled\r\n";
+#endif
+            return;
+        }
+        if (op == "TOWER.BACKUP.EXPORT") {
+            if (a.size() != 1) {
+                out += "-ERR wrong number of arguments for 'TOWER.BACKUP.EXPORT'\r\n";
+                return;
+            }
+            if (!reactor) {
+                out += "-ERR TOWER.BACKUP.EXPORT requires --reactor mode\r\n";
+                return;
+            }
+            if (!group) {
+                if (!reactor->dispatch(client, a, client.resp3, false,
+                                       [this] { return exec_local_backup_export(true); })) {
+                    ++rejected;
+                    out += "-BUSY shard queue full\r\n";
+                }
+                return;
+            }
+            auto& pb = pending_backups.emplace_back();
+            pb.is_import = false;
+            pb.has_local = true;
+            if (!reactor->dispatch(pb.local_target, a, false, false,
+                                   [this] { return exec_local_backup_export(false); })) {
+                pending_backups.pop_back();
+                inbox->rejected = ++rejected;
+                out += "-BUSY shard queue full\r\n";
+                return;
+            }
+            for (size_t i = 0; i < cfg.shards; ++i) {
+                if (i == owner)
+                    continue;
+                auto fut = group->inboxes[i].post(owner, {"TOWER.BACKUP.EXPORT_SHARD"}, false, false);
+                if (!fut.valid()) {
+                    pb.remotes.clear();
+                    pb.done.set_value("-BUSY reactor inbox full\r\n");
+                    client.pending = pb.done.get_future();
+                    return;
+                }
+                pb.remotes.push_back(std::move(fut));
+            }
+            client.pending = pb.done.get_future();
+            return;
+        }
         // Check before routing so no worker, local or forwarded reactor can
         // execute a mutation. New storage commands require explicit review.
         if (cfg.read_only() && op != "GET" && op != "GETMETA" && op != "MGET" && op != mget_pttl &&
@@ -842,6 +1191,81 @@ struct Server {
             if (inbox)
                 inbox->rejected = rejected;
             out += "-READONLY TowerDB recovery is read-only\r\n";
+            return;
+        }
+        if (op == "TOWER.BACKUP.IMPORT") {
+            if (a.size() != 2) {
+                out += "-ERR wrong number of arguments for 'TOWER.BACKUP.IMPORT'\r\n";
+                return;
+            }
+            if (!reactor) {
+                out += "-ERR TOWER.BACKUP.IMPORT requires --reactor mode\r\n";
+                return;
+            }
+            repl::LivePartitionChunk decoded;
+            try {
+                decoded = repl::LivePartitionChunk::decode(a[1]);
+            } catch (const std::exception& e) {
+                out += std::string("-ERR ") + e.what() + "\r\n";
+                return;
+            }
+            if (!group) {
+                std::string frame = std::move(a[1]);
+                if (!reactor->dispatch(client, a, client.resp3, false,
+                                       [this, frame = std::move(frame)] {
+                                           return exec_local_backup_import(frame);
+                                       })) {
+                    ++rejected;
+                    out += "-BUSY shard queue full\r\n";
+                }
+                return;
+            }
+            std::vector<repl::LivePartitionChunk> per_shard(cfg.shards);
+            for (size_t i = 0; i < cfg.shards; ++i) {
+                per_shard[i].partition_id = static_cast<uint32_t>(i);
+                per_shard[i].epoch = decoded.epoch ? decoded.epoch : 1;
+                per_shard[i].base_lsn = decoded.base_lsn;
+                per_shard[i].chunk_index = decoded.chunk_index;
+                per_shard[i].final_chunk = decoded.final_chunk;
+            }
+            for (auto& rec : decoded.records) {
+                const size_t dst = shard(rec.key);
+                per_shard[dst].records.push_back(std::move(rec));
+            }
+            auto& pb = pending_backups.emplace_back();
+            pb.is_import = true;
+            if (!per_shard[owner].records.empty()) {
+                pb.has_local = true;
+                std::string local_frame = per_shard[owner].encode();
+                if (!reactor->dispatch(pb.local_target, a, false, false,
+                                       [this, frame = std::move(local_frame)] {
+                                           return exec_local_backup_import(frame);
+                                       })) {
+                    pending_backups.pop_back();
+                    inbox->rejected = ++rejected;
+                    out += "-BUSY shard queue full\r\n";
+                    return;
+                }
+            }
+            for (size_t i = 0; i < cfg.shards; ++i) {
+                if (i == owner || per_shard[i].records.empty())
+                    continue;
+                auto fut = group->inboxes[i].post(
+                    owner, {"TOWER.BACKUP.IMPORT_SHARD", per_shard[i].encode()}, false, false);
+                if (!fut.valid()) {
+                    pb.remotes.clear();
+                    pb.done.set_value("-BUSY reactor inbox full\r\n");
+                    client.pending = pb.done.get_future();
+                    return;
+                }
+                pb.remotes.push_back(std::move(fut));
+            }
+            if (!pb.has_local && pb.remotes.empty()) {
+                pending_backups.pop_back();
+                out += integer(0);
+                return;
+            }
+            client.pending = pb.done.get_future();
             return;
         }
         if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled() &&
@@ -1125,6 +1549,7 @@ struct Server {
     }
     void drop_client(int fd) {
         readonly_clients.erase(fd);
+        client_acls.erase(fd);
         if (reactor)
             reactor->disconnect(clients.at(fd));
         close(fd);
@@ -1422,7 +1847,8 @@ struct Server {
         }
 #ifdef TOWER_SERVER_TLS
         if (!cfg.mtls_bind.empty()) {
-            tls_context = NativeTls::configure(cfg.mtls_bind, addr.sin_addr, !password.empty());
+            tls_context = NativeTls::configure(
+                cfg.mtls_bind, addr.sin_addr, !password.empty() || cfg.namespaces.has_acls());
             admission = std::make_shared<TlsAdmission>(
                 cfg.mtls_pending ? cfg.mtls_pending : ReactorGroup::max_clients, cfg.profile_handshakes);
 #ifdef __linux__
@@ -1887,6 +2313,13 @@ struct Server {
         fds.reserve(3 + ReactorGroup::max_clients);
         auto* work = cfg.trace_work ? engine->work : nullptr;
         while (!stopping) {
+#ifdef TOWER_SERVER_TLS
+            if (tls_context && !owner &&
+                reload_tls_requested.exchange(false, std::memory_order_acq_rel)) {
+                if (!tls_context->reload())
+                    std::cerr << "TLS certificate reload failed; keeping active credentials" << std::endl;
+            }
+#endif
             steady_clock::time_point started, before_poll, after_poll;
             if (time_pass)
                 started = steady_clock::now();
@@ -1901,6 +2334,7 @@ struct Server {
                 if (watermark_file)
                     maybe_persist_watermark();
             }
+            bool backup_ready = !pending_backups.empty() && poll_pending_backups();
             if (watch)
                 watch->mark('A');
             const bool accepting = !cfg.rotate_accept ||
@@ -1930,7 +2364,7 @@ struct Server {
                 } else if (cfg.early_replies)
                     send_ready_replies<false>(nullptr);
             }
-            bool buffered = inbox && inbox->depth;
+            bool buffered = (inbox && inbox->depth) || backup_ready;
             for (auto& [fd, c] : clients) {
                 short mask = c.input.size() < 65536 && !c.quit && !c.eof ? POLLIN : 0;
                 if (!c.output.empty())
@@ -2053,6 +2487,8 @@ struct Server {
                         group->rotate(owner);
                 }
             }
+            if (!pending_backups.empty())
+                poll_pending_backups();
             for (size_t i = first_client; i < fds.size(); ++i) {
                 auto fd = fds[i].fd;
                 if (!service(fd, clients.at(fd), fds[i].revents))

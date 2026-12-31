@@ -39,6 +39,10 @@ int main(int argc, char** argv) try {
     }
     if (argc > 1 && View(argv[1]) == "cluster")
         return cluster_admin::run_cli(argc, argv);
+    if (argc > 1 && View(argv[1]) == "backup")
+        return cluster_admin::run_backup_cli(argc, argv);
+    if (argc > 1 && View(argv[1]) == "restore")
+        return cluster_admin::run_restore_cli(argc, argv);
     if (argc > 1 && View(argv[1]) == "rebalance") {
         rebalance::ClientTlsOptions tls;
         std::string password;

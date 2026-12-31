@@ -2,11 +2,15 @@
 // Operational CLI helpers for `towerctl cluster <subcommand>` over plain TCP or TLS 1.3 mTLS.
 #pragma once
 #include "expiry.hpp"
+#include "primary_backup.hpp"
 #include "rebalance.hpp"
+#include <fcntl.h>
+#include <unistd.h>
 #include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -496,6 +500,205 @@ inline int run_cli(int argc, char** argv) {
     }
 
     throw std::invalid_argument("unknown cluster subcommand: " + sub);
+}
+
+inline constexpr std::string_view kBackupMagic = "TWRBAK01";
+
+inline void append_u32_le(std::string& out, uint32_t v) {
+    for (int i = 0; i < 4; ++i)
+        out.push_back(static_cast<char>((v >> (8 * i)) & 0xFFu));
+}
+
+inline uint32_t read_u32_le(View data, size_t off) {
+    uint32_t v = 0;
+    for (int i = 0; i < 4; ++i)
+        v |= static_cast<uint32_t>(static_cast<unsigned char>(data[off + i])) << (8 * i);
+    return v;
+}
+
+inline void write_file_fsync(const std::string& path, const std::string& content) {
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        throw std::runtime_error("cannot open backup output file: " + path);
+    const char* p = content.data();
+    size_t rem = content.size();
+    while (rem > 0) {
+        ssize_t n = ::write(fd, p, rem);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            ::close(fd);
+            throw std::runtime_error("write failed for backup file: " + path);
+        }
+        p += n;
+        rem -= static_cast<size_t>(n);
+    }
+    if (::fsync(fd) != 0) {
+        ::close(fd);
+        throw std::runtime_error("fsync failed for backup file: " + path);
+    }
+    if (::close(fd) != 0)
+        throw std::runtime_error("close failed for backup file: " + path);
+}
+
+inline std::vector<std::string> decode_backup_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("cannot open backup input file: " + path);
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    if (!in.eof() && in.fail())
+        throw std::runtime_error("failed reading backup file: " + path);
+    const std::string data = buf.str();
+    if (data.size() < 12)
+        throw std::runtime_error("truncated TWRBAK01 backup file");
+    if (View(data).substr(0, 8) != kBackupMagic)
+        throw std::runtime_error("invalid TWRBAK01 backup magic");
+    const uint32_t frame_count = read_u32_le(data, 8);
+    size_t off = 12;
+    std::vector<std::string> frames;
+    frames.reserve(frame_count);
+    for (uint32_t i = 0; i < frame_count; ++i) {
+        if (off + 4 > data.size())
+            throw std::runtime_error("truncated frame length in TWRBAK01 backup");
+        const uint32_t len = read_u32_le(data, off);
+        off += 4;
+        if (off + len > data.size())
+            throw std::runtime_error("truncated frame payload in TWRBAK01 backup");
+        std::string frame = data.substr(off, len);
+        off += len;
+        // Validate TWRLIVE1 magic, structure, and CRC32C checksum before sending.
+        (void)repl::LivePartitionChunk::decode(frame);
+        frames.push_back(std::move(frame));
+    }
+    if (off != data.size())
+        throw std::runtime_error("trailing bytes in TWRBAK01 backup file");
+    return frames;
+}
+
+inline std::unique_ptr<rebalance::ClusterConn> connect_backup_client(
+    const std::string& host, int port, const rebalance::ClientTlsOptions& tls,
+    const std::string& user, const std::string& password) {
+    if (!user.empty()) {
+        auto conn = std::make_unique<rebalance::ClusterConn>(host, port, tls, "");
+        auto r = conn->call({"AUTH", user, password});
+        if (r.kind == rebalance::RespValue::Kind::error)
+            throw std::runtime_error("AUTH failed: " + r.text);
+        return conn;
+    }
+    return std::make_unique<rebalance::ClusterConn>(host, port, tls, password);
+}
+
+inline int run_backup_cli(int argc, char** argv) {
+    rebalance::ClientTlsOptions tls;
+    std::string user;
+    std::string password;
+    if (auto* p = std::getenv("TOWER_PASSWORD"); p && *p)
+        password = p;
+
+    std::vector<std::string> pos;
+    for (int i = 2; i < argc; ++i) {
+        View a(argv[i]);
+        if (a == "--tls") {
+            if (i + 3 >= argc)
+                throw std::invalid_argument("--tls requires CA CERT KEY");
+            tls.ca_file = argv[++i];
+            tls.cert_file = argv[++i];
+            tls.key_file = argv[++i];
+        } else if (a == "--user") {
+            if (i + 1 >= argc)
+                throw std::invalid_argument("--user requires an argument");
+            user = argv[++i];
+        } else if (a == "--password") {
+            if (i + 1 >= argc)
+                throw std::invalid_argument("--password requires an argument");
+            password = argv[++i];
+        } else {
+            pos.emplace_back(argv[i]);
+        }
+    }
+    if (pos.size() != 3)
+        throw std::invalid_argument(
+            "usage: towerctl backup [--tls CA CERT KEY] [--user USER] [--password PASS] HOST PORT OUT_FILE");
+    int port = 0;
+    if (!detail::parse_num(pos[1], port) || port <= 0 || port > 65535)
+        throw std::invalid_argument("invalid port: " + pos[1]);
+    const std::string& host = pos[0];
+    const std::string& out_file = pos[2];
+
+    auto conn = connect_backup_client(host, port, tls, user, password);
+    auto r = conn->call({"TOWER.BACKUP.EXPORT"});
+    if (r.kind == rebalance::RespValue::Kind::error)
+        throw std::runtime_error("TOWER.BACKUP.EXPORT failed: " + r.text);
+    if (r.kind != rebalance::RespValue::Kind::array)
+        throw std::runtime_error("unexpected TOWER.BACKUP.EXPORT reply type");
+
+    std::string payload;
+    payload.append(kBackupMagic.data(), kBackupMagic.size());
+    append_u32_le(payload, static_cast<uint32_t>(r.items.size()));
+    for (const auto& item : r.items) {
+        if (item.kind != rebalance::RespValue::Kind::bulk)
+            throw std::runtime_error("unexpected frame entry type in TOWER.BACKUP.EXPORT");
+        (void)repl::LivePartitionChunk::decode(item.text);
+        append_u32_le(payload, static_cast<uint32_t>(item.text.size()));
+        payload.append(item.text);
+    }
+    write_file_fsync(out_file, payload);
+    std::cout << "backup ok frames=" << r.items.size() << " bytes=" << payload.size()
+              << " file=" << out_file << '\n';
+    return 0;
+}
+
+inline int run_restore_cli(int argc, char** argv) {
+    rebalance::ClientTlsOptions tls;
+    std::string user;
+    std::string password;
+    if (auto* p = std::getenv("TOWER_PASSWORD"); p && *p)
+        password = p;
+
+    std::vector<std::string> pos;
+    for (int i = 2; i < argc; ++i) {
+        View a(argv[i]);
+        if (a == "--tls") {
+            if (i + 3 >= argc)
+                throw std::invalid_argument("--tls requires CA CERT KEY");
+            tls.ca_file = argv[++i];
+            tls.cert_file = argv[++i];
+            tls.key_file = argv[++i];
+        } else if (a == "--user") {
+            if (i + 1 >= argc)
+                throw std::invalid_argument("--user requires an argument");
+            user = argv[++i];
+        } else if (a == "--password") {
+            if (i + 1 >= argc)
+                throw std::invalid_argument("--password requires an argument");
+            password = argv[++i];
+        } else {
+            pos.emplace_back(argv[i]);
+        }
+    }
+    if (pos.size() != 3)
+        throw std::invalid_argument(
+            "usage: towerctl restore [--tls CA CERT KEY] [--user USER] [--password PASS] HOST PORT IN_FILE");
+    int port = 0;
+    if (!detail::parse_num(pos[1], port) || port <= 0 || port > 65535)
+        throw std::invalid_argument("invalid port: " + pos[1]);
+    const std::string& host = pos[0];
+    const std::string& in_file = pos[2];
+
+    auto frames = decode_backup_file(in_file);
+    auto conn = connect_backup_client(host, port, tls, user, password);
+    int64_t total_records = 0;
+    for (const auto& frame : frames) {
+        auto r = conn->call({"TOWER.BACKUP.IMPORT", frame});
+        if (r.kind == rebalance::RespValue::Kind::error)
+            throw std::runtime_error("TOWER.BACKUP.IMPORT failed: " + r.text);
+        if (r.kind != rebalance::RespValue::Kind::integer)
+            throw std::runtime_error("unexpected TOWER.BACKUP.IMPORT reply type");
+        total_records += r.number;
+    }
+    std::cout << "restore ok frames=" << frames.size() << " records=" << total_records << '\n';
+    return 0;
 }
 
 } // namespace tower::cluster_admin

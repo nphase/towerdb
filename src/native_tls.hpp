@@ -10,10 +10,67 @@
 #include <ctime>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
 namespace tower {
+
+// Reloadable TLS 1.3 mTLS server context. Existing SSL* connections hold their
+// own OpenSSL refcount on the previous SSL_CTX*, so reload() swaps the active
+// context atomically for new handshakes without dropping live connections.
+class TlsContext {
+    mutable std::mutex mu_;
+    std::shared_ptr<SSL_CTX> ctx_;
+    std::string pem_path_;
+    std::string ca_path_;
+
+    static std::shared_ptr<SSL_CTX> build_ssl_ctx(const std::string& pem, const std::string& ca) {
+        std::shared_ptr<SSL_CTX> ctx(SSL_CTX_new(TLS_server_method()), SSL_CTX_free);
+        if (!ctx || SSL_CTX_set_min_proto_version(ctx.get(), TLS1_3_VERSION) != 1 ||
+            SSL_CTX_set_num_tickets(ctx.get(), 0) != 1)
+            return nullptr;
+        SSL_CTX_set_session_cache_mode(ctx.get(), SSL_SESS_CACHE_OFF);
+        SSL_CTX_set_mode(ctx.get(), SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+        SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+        SSL_CTX_set_default_passwd_cb(ctx.get(), [](char*, int, int, void*) { return 0; });
+        if (SSL_CTX_use_certificate_chain_file(ctx.get(), pem.c_str()) != 1 ||
+            SSL_CTX_use_PrivateKey_file(ctx.get(), pem.c_str(), SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_check_private_key(ctx.get()) != 1 ||
+            SSL_CTX_load_verify_locations(ctx.get(), ca.c_str(), nullptr) != 1)
+            return nullptr;
+        return ctx;
+    }
+
+  public:
+    TlsContext(std::shared_ptr<SSL_CTX> ctx, std::string pem, std::string ca)
+        : ctx_(std::move(ctx)), pem_path_(std::move(pem)), ca_path_(std::move(ca)) {}
+
+    static std::shared_ptr<TlsContext> create(const std::string& pem, const std::string& ca) {
+        ERR_clear_error();
+        auto ctx = build_ssl_ctx(pem, ca);
+        if (!ctx)
+            throw std::runtime_error("invalid mTLS credentials");
+        return std::make_shared<TlsContext>(std::move(ctx), pem, ca);
+    }
+
+    std::shared_ptr<SSL_CTX> current() const {
+        std::lock_guard lock(mu_);
+        return ctx_;
+    }
+
+    bool reload() {
+        ERR_clear_error();
+        auto fresh = build_ssl_ctx(pem_path_, ca_path_);
+        if (!fresh) {
+            ERR_clear_error();
+            return false;
+        }
+        std::lock_guard lock(mu_);
+        ctx_ = std::move(fresh);
+        return true;
+    }
+};
 // Shared by all socket owners. Only a new connection and its first
 // successful AUTH (or disconnect) contend for a pending slot.
 struct TlsAdmission {
@@ -82,7 +139,7 @@ class NativeTls {
     }
 
   public:
-    using Context = std::shared_ptr<SSL_CTX>;
+    using Context = std::shared_ptr<TlsContext>;
     static Context configure(const std::string& ip, in_addr& address, bool password) {
         if (inet_pton(AF_INET, ip.c_str(), &address) != 1)
             throw std::invalid_argument("--mtls-bind expects an IPv4 address");
@@ -91,23 +148,14 @@ class NativeTls {
         if (host >> 24 != 127 && host >> 24 != 10 && host >> 20 != 0xac1 && host >> 16 != 0xc0a8)
             throw std::invalid_argument("--mtls-bind requires loopback or a private IPv4 address");
         auto pem = std::getenv("TOWER_SERVER_PEM");
+        if (!pem || !*pem)
+            pem = std::getenv("TOWER_TLS_PEM");
         auto ca = std::getenv("TOWER_CLIENT_CA");
+        if (!ca || !*ca)
+            ca = std::getenv("TOWER_TLS_CA");
         if (!password || !pem || !*pem || !ca || !*ca)
             throw std::invalid_argument("mTLS requires TOWER_PASSWORD, TOWER_SERVER_PEM and TOWER_CLIENT_CA");
-        Context ctx(SSL_CTX_new(TLS_server_method()), SSL_CTX_free);
-        if (!ctx || SSL_CTX_set_min_proto_version(ctx.get(), TLS1_3_VERSION) != 1 ||
-            SSL_CTX_set_num_tickets(ctx.get(), 0) != 1)
-            throw std::runtime_error("mTLS context setup failed");
-        SSL_CTX_set_session_cache_mode(ctx.get(), SSL_SESS_CACHE_OFF);
-        SSL_CTX_set_mode(ctx.get(), SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
-        SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
-        SSL_CTX_set_default_passwd_cb(ctx.get(), [](char*, int, int, void*) { return 0; });
-        if (SSL_CTX_use_certificate_chain_file(ctx.get(), pem) != 1 ||
-            SSL_CTX_use_PrivateKey_file(ctx.get(), pem, SSL_FILETYPE_PEM) != 1 ||
-            SSL_CTX_check_private_key(ctx.get()) != 1 ||
-            SSL_CTX_load_verify_locations(ctx.get(), ca, nullptr) != 1)
-            throw std::runtime_error("invalid mTLS credentials");
-        return ctx;
+        return TlsContext::create(pem, ca);
     }
 
   private:
@@ -128,6 +176,12 @@ class NativeTls {
             stats.pending.fetch_sub(1, std::memory_order_relaxed);
             throw;
         }
+    }
+    static std::unique_ptr<NativeTls> open(TlsContext* ctx, int fd, TlsAdmission& stats) {
+        if (!ctx)
+            return nullptr;
+        auto ssl_ctx = ctx->current();
+        return open(ssl_ctx.get(), fd, stats);
     }
     ~NativeTls() {
         if (awaiting_auth) {
