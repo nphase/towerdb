@@ -916,6 +916,27 @@
             field("checkpoint_min_free_pages", stats.min_free_pages);
         }
         field("logical_bytes", l);
+        if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled()) {
+            const auto rs = reactor->repl_stats();
+            field("repl_enabled", 1);
+            field("repl_node_id", static_cast<size_t>(cfg.repl_node_id));
+            field("repl_owner", owner);
+            field("repl_epoch", rs.current_epoch);
+            s += std::string("repl_role:") +
+                 (rs.role == repl::ReplicaRole::primary ? "primary" : "backup") + "\r\n";
+            field("repl_isr_size", rs.isr_size);
+            field("repl_last_lsn", rs.last_lsn);
+            field("repl_durable_lsn", rs.durable_lsn);
+            field("repl_committed_lsn", rs.committed_lsn);
+            field("repl_batches_sent", rs.batches_sent);
+            field("repl_batches_applied", rs.batches_applied);
+            field("repl_acks_received", rs.acks_received);
+            field("repl_stale_epoch_rejects", rs.stale_epoch_rejects);
+            field("repl_lease_reads", rs.lease_reads);
+            field("repl_lease_read_rejects", rs.lease_read_rejects);
+            field("repl_pending_replies", rs.pending_replies);
+            field("repl_delta_catchups", rs.delta_catchups);
+        }
         s += cfg.namespaces.info_summary();
         if (profile) {
             profile->report(field);

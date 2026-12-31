@@ -158,6 +158,100 @@ struct Server {
             it = deliveries.erase(it);
         }
     }
+    std::string exec_repl_cmd(const Args& a, bool broadcast) {
+        if (!reactor || !reactor->repl_enabled())
+            return "-ERR replication not enabled\r\n";
+        const std::string op = upper(a[0]);
+        try {
+            if (op == "TOWER.REPL.STATS") {
+                if (a.size() > 2)
+                    return "-ERR wrong number of arguments for 'TOWER.REPL.STATS'\r\n";
+                const auto rs = reactor->repl_stats();
+                const auto* rep = reactor->repl_replica();
+                const bool lease_ok = rep && rep->lease_active(now_ms());
+                std::string s;
+                auto kv = [&](View k, uint64_t v) {
+                    s += std::string(k) + ":" + std::to_string(v) + "\r\n";
+                };
+                kv("node_id", static_cast<uint64_t>(cfg.repl_node_id));
+                kv("owner", owner);
+                kv("partition_id", owner);
+                kv("shards", cfg.shards);
+                s += std::string("role:") +
+                     (rs.role == repl::ReplicaRole::primary ? "primary" : "backup") + "\r\n";
+                kv("epoch", rs.current_epoch);
+                kv("isr_size", rs.isr_size);
+                kv("lease_active", lease_ok ? 1 : 0);
+                kv("last_lsn", rs.last_lsn);
+                kv("durable_lsn", rs.durable_lsn);
+                kv("committed_lsn", rs.committed_lsn);
+                kv("batches_sent", rs.batches_sent);
+                kv("batches_applied", rs.batches_applied);
+                kv("acks_received", rs.acks_received);
+                kv("stale_epoch_rejects", rs.stale_epoch_rejects);
+                kv("lease_reads", rs.lease_reads);
+                kv("lease_read_rejects", rs.lease_read_rejects);
+                kv("pending_replies", rs.pending_replies);
+                kv("delta_catchups", rs.delta_catchups);
+                return bulk(s);
+            }
+            if (op == "TOWER.REPL.RENEW") {
+                if (a.size() > 2)
+                    return "-ERR wrong number of arguments for 'TOWER.REPL.RENEW'\r\n";
+                const uint64_t anchor =
+                    a.size() == 2 ? number(a[1], std::numeric_limits<uint64_t>::max()) : now_ms();
+                reactor->renew_repl_lease(anchor);
+                if (broadcast && group) {
+                    Args fwd = {"TOWER.REPL.RENEW", std::to_string(anchor)};
+                    if (!broadcast_repl_cmd(fwd))
+                        return "-BUSY reactor inbox full\r\n";
+                }
+                return "+OK\r\n";
+            }
+            if (op == "TOWER.REPL.PROMOTE") {
+                if (a.size() != 3)
+                    return "-ERR wrong number of arguments for 'TOWER.REPL.PROMOTE'\r\n";
+                const uint64_t epoch = number(a[1], std::numeric_limits<uint64_t>::max());
+                const auto isr = parse_node_id_csv(a[2]);
+                reactor->promote_repl_primary(epoch, isr);
+                if (broadcast && group && !broadcast_repl_cmd(a))
+                    return "-BUSY reactor inbox full\r\n";
+                return "+OK\r\n";
+            }
+            if (op == "TOWER.REPL.STEPDOWN") {
+                if (a.size() != 2)
+                    return "-ERR wrong number of arguments for 'TOWER.REPL.STEPDOWN'\r\n";
+                const uint64_t epoch = number(a[1], std::numeric_limits<uint64_t>::max());
+                reactor->step_down_repl(epoch);
+                if (broadcast && group && !broadcast_repl_cmd(a))
+                    return "-BUSY reactor inbox full\r\n";
+                return "+OK\r\n";
+            }
+            return "-ERR unknown TOWER.REPL subcommand\r\n";
+        } catch (const std::exception& e) {
+            return std::string("-ERR ") + e.what() + "\r\n";
+        }
+    }
+    bool broadcast_repl_cmd(const Args& cmd) {
+        if (!group)
+            return true;
+        bool ok = true;
+        for (size_t i = 0; i < cfg.shards; ++i) {
+            if (i == owner)
+                continue;
+            auto& dest = group->inboxes[i];
+            if (cfg.reply_slots) {
+                auto slot = std::make_shared<ReplySlot>(owner);
+                if (!dest.post_slot(slot, cmd, false, false))
+                    ok = false;
+            } else {
+                auto fut = dest.post(owner, cmd, false, false);
+                if (!fut.valid())
+                    ok = false;
+            }
+        }
+        return ok;
+    }
     void receive(size_t budget) {
         while (budget--) {
             auto job = inbox->pop();
@@ -170,7 +264,18 @@ struct Server {
                 target.output.swap(job->spare);
             target.request = job->request;
             bool publishing = reactor->publishing();
-            if (!reactor->dispatch(target, job->args, job->resp3, job->get)) {
+            bool accepted = false;
+            if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled() &&
+                !job->args.empty() && upper(job->args[0]).starts_with("TOWER.REPL.")) {
+                Args cmd = job->args;
+                accepted = reactor->dispatch(target, job->args, job->resp3, false,
+                                             [this, cmd = std::move(cmd)] {
+                                                 return exec_repl_cmd(cmd, false);
+                                             });
+            } else {
+                accepted = reactor->dispatch(target, job->args, job->resp3, job->get);
+            }
+            if (!accepted) {
                 inbox->rejected = ++rejected;
                 target.append("-BUSY shard queue full\r\n");
             }
@@ -307,11 +412,47 @@ struct Server {
         // Check before routing so no worker, local or forwarded reactor can
         // execute a mutation. New storage commands require explicit review.
         if (cfg.read_only() && op != "GET" && op != "GETMETA" && op != "MGET" && op != mget_pttl &&
-            op != "EXISTS" && op != "TTL" && op != "PTTL" && op != "PING" && op != "SELECT") {
+            op != "EXISTS" && op != "TTL" && op != "PTTL" && op != "PING" && op != "SELECT" &&
+            !(cfg.repl_node_id > 0 && op == "TOWER.REPL.STATS")) {
             ++rejected;
             if (inbox)
                 inbox->rejected = rejected;
             out += "-READONLY TowerDB recovery is read-only\r\n";
+            return;
+        }
+        if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled() &&
+            op.starts_with("TOWER.REPL.")) {
+            if (group && op == "TOWER.REPL.STATS" && a.size() == 2) {
+                const size_t target_owner = shard(a[1]);
+                if (target_owner != owner) {
+                    auto& destination = group->inboxes[target_owner];
+                    if (cfg.reply_slots) {
+                        if (!client.slot) {
+                            client.slot = std::make_shared<ReplySlot>(owner);
+                            inbox->reply_slots.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        if (destination.post_slot(client.slot, std::move(a), client.resp3, false))
+                            return;
+                    } else {
+                        client.pending = destination.post(owner, std::move(a), client.resp3, false);
+                        if (client.pending.valid())
+                            return;
+                    }
+                    inbox->rejected = ++rejected;
+                    out += "-BUSY reactor inbox full\r\n";
+                    return;
+                }
+            }
+            Args cmd = a;
+            if (!reactor->dispatch(client, a, client.resp3, false,
+                                   [this, cmd = std::move(cmd)] {
+                                       return exec_repl_cmd(cmd, true);
+                                   })) {
+                ++rejected;
+                if (inbox)
+                    inbox->rejected = rejected;
+                out += "-BUSY shard queue full\r\n";
+            }
             return;
         }
         const bool maintenance = cfg.shards > 1 && op.starts_with("TOWER.") && op != mget_pttl;
@@ -994,6 +1135,18 @@ struct Server {
         opt.coalesce = cfg.coalesce_reclaim;
         opt.pace = cfg.pace_groups;
         opt.async_expiry = cfg.async_expiry;
+        if (cfg.repl_node_id > 0) {
+            repl::ReactorReplConfig rcfg;
+            rcfg.enabled = true;
+            rcfg.node_id = cfg.repl_node_id;
+            rcfg.partition_id = static_cast<uint32_t>(owner);
+            rcfg.initial_epoch = cfg.repl_epoch;
+            rcfg.lease_ms = cfg.repl_lease_ms;
+            rcfg.role = cfg.repl_role;
+            rcfg.isr = cfg.repl_isr;
+            rcfg.namespaces = cfg.namespaces.empty() ? nullptr : &cfg.namespaces;
+            opt.repl = std::move(rcfg);
+        }
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), opt,
                                             ReactorClock{cfg.trace_reclaim_cpu});
         if (cfg.sector_gets)

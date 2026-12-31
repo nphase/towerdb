@@ -7,12 +7,15 @@
 #ifdef TOWER_PUBLICATION_CUT
 #include "publication_cut.hpp"
 #endif
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace tower {
 inline size_t number(View v, size_t maximum) {
@@ -21,6 +24,25 @@ inline size_t number(View v, size_t maximum) {
     if (r.ec != std::errc{} || r.ptr != v.data() + v.size() || !i || i > maximum)
         throw std::invalid_argument("invalid numeric option");
     return i;
+}
+inline std::vector<int> parse_node_id_csv(View v) {
+    if (v.empty())
+        throw std::invalid_argument("invalid node ID list");
+    std::vector<int> ids;
+    size_t pos = 0;
+    while (pos <= v.size()) {
+        const size_t comma = v.find(',', pos);
+        const View token = comma == View::npos ? v.substr(pos) : v.substr(pos, comma - pos);
+        if (token.empty())
+            throw std::invalid_argument("empty node ID in list");
+        const int id = static_cast<int>(number(token, 0x7fffffff));
+        if (std::find(ids.begin(), ids.end(), id) == ids.end())
+            ids.push_back(id);
+        if (comma == View::npos)
+            break;
+        pos = comma + 1;
+    }
+    return ids;
 }
 struct Config {
 #ifdef TOWER_CLEANER_SLOTS
@@ -78,10 +100,16 @@ struct Config {
     ResumeGets resume_gets = ResumeGets::off;
     bool direct = false, initialize = false, overlap = false, prefill = false;
     std::string recovery_id;
+    int repl_node_id = 0; // 0 = disabled; > 0 enables embedded BasicReactor replication
+    uint64_t repl_epoch = 1;
+    uint64_t repl_lease_ms = 500;
+    repl::ReplicaRole repl_role = repl::ReplicaRole::primary;
+    std::vector<int> repl_isr;
     bool read_only() const { return !recovery_id.empty(); }
 };
 inline Config options(int argc, char** argv) {
     Config c;
+    bool repl_flags_set = false;
     for (int i = 1; i < argc; ++i) {
         View k = argv[i];
         if (k == "--read-only") {
@@ -455,7 +483,28 @@ inline Config options(int argc, char** argv) {
             c.poll_us = v == "0" ? 0 : number(v, 10000);
         else if (k == "--flush-ms")
             c.flush_ms = number(v, 60000);
-        else if (k == "--durability")
+        else if (k == "--repl-node-id")
+            c.repl_node_id = static_cast<int>(number(v, 0x7fffffff));
+        else if (k == "--repl-epoch") {
+            repl_flags_set = true;
+            c.repl_epoch = number(v, std::numeric_limits<uint64_t>::max());
+        } else if (k == "--repl-lease-ms") {
+            repl_flags_set = true;
+            c.repl_lease_ms = number(v, 30000);
+            if (c.repl_lease_ms < 50)
+                throw std::invalid_argument("--repl-lease-ms must be between 50 and 30000");
+        } else if (k == "--repl-role") {
+            repl_flags_set = true;
+            if (v == "primary")
+                c.repl_role = repl::ReplicaRole::primary;
+            else if (v == "backup")
+                c.repl_role = repl::ReplicaRole::backup;
+            else
+                throw std::invalid_argument("--repl-role expects primary or backup");
+        } else if (k == "--repl-isr") {
+            repl_flags_set = true;
+            c.repl_isr = parse_node_id_csv(v);
+        } else if (k == "--durability")
             c.mode = v;
 #ifdef TOWER_SPDK
         else if (k == "--nvme-tcp" || k == "--nvme-pcie" || k == "--nvme-set") {
@@ -667,6 +716,16 @@ inline Config options(int argc, char** argv) {
         !c.request_watch_fd || c.mtls_bind != "127.0.0.1")
         throw std::invalid_argument("write recording requires the four-owner test fixture");
 #endif
+    if (c.repl_node_id == 0 && repl_flags_set)
+        throw std::invalid_argument("replication options require --repl-node-id");
+    if (c.repl_node_id > 0) {
+        if (!c.reactor || c.format != Engine::Format::ring)
+            throw std::invalid_argument("--repl-node-id requires --reactor and --ring");
+        if (c.repl_lease_ms < 50 || c.repl_lease_ms > 30000)
+            throw std::invalid_argument("--repl-lease-ms must be between 50 and 30000");
+        if (c.repl_isr.empty())
+            c.repl_isr.push_back(c.repl_node_id);
+    }
     if (!c.config_file.empty())
         c.namespaces = NamespaceTable::load_file(c.config_file);
     return c;
