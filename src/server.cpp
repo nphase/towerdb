@@ -16,8 +16,10 @@
 #include "gap_cpu.hpp"
 #endif
 #endif
+#include "cluster_coord.hpp"
 #include "reactor.hpp"
 #include "reactor_group.hpp"
+#include "repl_watermark.hpp"
 #include "server_config.hpp"
 #include "request_watch.hpp"
 #include "crc32c.hpp"
@@ -42,6 +44,7 @@
 #include <stop_token>
 #include <system_error>
 #include <map>
+#include <set>
 #include <list>
 #include <atomic>
 #include <cstdlib>
@@ -118,6 +121,26 @@ struct Server {
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Reactor> reactor;
     std::shared_ptr<repl::ReplTransport> repl_transport;
+    std::shared_ptr<cluster::ClusterCoordinator> cluster_coord;
+    std::optional<repl::WatermarkFile> watermark_file;
+    uint64_t persisted_wm_epoch = 0;
+    uint64_t persisted_wm_lsn = 0;
+    struct LiveImportState {
+        bool active = false;
+        int from_node = 0;
+        uint64_t epoch = 0;
+        uint64_t base_lsn = 0;
+        std::vector<std::string> chunks;
+    };
+    LiveImportState live_import;
+    std::map<int, uint64_t> last_live_export_ms;
+    std::vector<int> last_reconciled_isr;
+    uint64_t last_g0_lease_until = 0;
+    uint64_t last_reconcile_ms = 0;
+    uint64_t last_catchup_req_ms = 0;
+    bool repl_catchup_needed = false;
+    int wake_write_fd = -1;
+    std::set<int> readonly_clients;
     std::map<uint32_t, int> repl_primary_of_part; // backup tracking for catchup requests
     std::vector<repl::ReplInboundEvent> repl_drain_buf;
     // Stable across asynchronous reads, publication and origin disconnects.
@@ -131,7 +154,14 @@ struct Server {
     // target addresses through DMA, deferred work and durable publication.
     std::vector<SharedReplySlot> slot_deliveries;
     size_t commands = 0, rejected = 0;
-    size_t shard(View key) const { return owner_for(key, cfg.shards); }
+    size_t shard(View key) const {
+        if (cluster_coord) {
+            auto snap = cluster_coord->snapshot();
+            if (snap && !snap->partitions.empty())
+                return snap->partition_of_key(key) % cfg.shards;
+        }
+        return owner_for(key, cfg.shards);
+    }
 #include "server_info.hpp"
     void deliver() {
         if (cfg.reply_slots) {
@@ -272,17 +302,90 @@ struct Server {
         }
         return ok;
     }
+    void maybe_persist_watermark() {
+        if (!watermark_file || !reactor || !reactor->repl_enabled())
+            return;
+        const auto* rep = reactor->repl_replica();
+        if (!rep)
+            return;
+        const uint64_t ep = rep->current_epoch();
+        const uint64_t lsn = rep->last_lsn();
+        if (ep != persisted_wm_epoch || lsn != persisted_wm_lsn) {
+            if (watermark_file->save(static_cast<uint32_t>(owner), ep, lsn)) {
+                persisted_wm_epoch = ep;
+                persisted_wm_lsn = lsn;
+            }
+        }
+    }
+    void reconcile_cluster_state() {
+        if (!cluster_coord || !reactor || !reactor->repl_enabled())
+            return;
+        const uint64_t now = now_ms();
+        if (last_reconcile_ms != 0 && now < last_reconcile_ms + 25)
+            return;
+        last_reconcile_ms = now;
+        auto snap = cluster_coord->snapshot();
+        if (!snap || owner >= snap->partitions.size())
+            return;
+        const auto& p = snap->partitions[owner];
+        auto* rep = reactor->repl_replica();
+        if (!rep)
+            return;
+        if (p.primary_node == cfg.repl_node_id) {
+            if (rep->role() != repl::ReplicaRole::primary || rep->current_epoch() < p.epoch) {
+                reactor->promote_repl_primary(p.epoch, p.isr);
+                last_reconciled_isr = p.isr;
+                last_g0_lease_until = p.lease_until_ms;
+                repl_catchup_needed = false;
+                maybe_persist_watermark();
+            } else {
+                if (p.isr != last_reconciled_isr) {
+                    reactor->promote_repl_primary(rep->current_epoch(), p.isr);
+                    last_reconciled_isr = p.isr;
+                }
+                if (p.lease_until_ms > last_g0_lease_until) {
+                    last_g0_lease_until = p.lease_until_ms;
+                    reactor->renew_repl_lease(now);
+                }
+            }
+        } else {
+            if (rep->role() == repl::ReplicaRole::primary || rep->current_epoch() < p.epoch) {
+                reactor->step_down_repl(p.epoch);
+                last_g0_lease_until = 0;
+                last_reconciled_isr.clear();
+                repl_catchup_needed = true;
+                last_catchup_req_ms = 0;
+                maybe_persist_watermark();
+            }
+            const bool in_replicas =
+                std::find(p.replicas.begin(), p.replicas.end(), cfg.repl_node_id) !=
+                p.replicas.end();
+            const bool in_isr =
+                std::find(p.isr.begin(), p.isr.end(), cfg.repl_node_id) != p.isr.end();
+            if (in_replicas && (repl_catchup_needed || !in_isr) && p.primary_node > 0 &&
+                p.primary_node != cfg.repl_node_id && repl_transport) {
+                if (last_catchup_req_ms == 0 || now >= last_catchup_req_ms + 200) {
+                    last_catchup_req_ms = now;
+                    repl_transport->send_catchup_req(p.primary_node, static_cast<uint32_t>(owner),
+                                                     rep->current_epoch(), rep->last_lsn());
+                }
+            }
+        }
+    }
     void drain_repl_inbound() {
         if (!repl_transport || !reactor || !reactor->repl_enabled())
             return;
         repl_drain_buf.clear();
         if (!repl_transport->queue(owner).drain(repl_drain_buf, 64))
             return;
+        bool applied_batch = false;
         for (const auto& ev : repl_drain_buf) {
             switch (ev.type) {
             case repl::ReplWireType::batch: {
                 auto res = reactor->apply_repl_batch(ev.payload);
                 if (res.ok() && res.ack && ev.from_node > 0) {
+                    applied_batch = true;
+                    maybe_persist_watermark();
                     repl_primary_of_part[ev.partition_id] = ev.from_node;
                     repl_transport->send_ack(ev.from_node, *res.ack);
                 } else if (res.status == repl::ApplyStatus::out_of_order_lsn && ev.from_node > 0) {
@@ -295,22 +398,128 @@ struct Server {
                 break;
             }
             case repl::ReplWireType::ack: {
-                if (auto ack = repl::Ack::try_decode(ev.payload))
-                    (void)reactor->on_repl_ack(*ack);
+                if (auto ack = repl::Ack::try_decode(ev.payload)) {
+                    const auto* rep = reactor->repl_replica();
+                    if (rep && rep->role() == repl::ReplicaRole::primary) {
+                        (void)reactor->on_repl_ack(*ack);
+                    } else if (rep && ack->epoch == rep->current_epoch() &&
+                               ack->lsn == rep->last_lsn()) {
+                        repl_catchup_needed = false;
+                        if (cluster_coord) {
+                            auto snap = cluster_coord->snapshot();
+                            if (snap && owner < snap->partitions.size()) {
+                                const auto& p = snap->partitions[owner];
+                                const bool in_rep =
+                                    std::find(p.replicas.begin(), p.replicas.end(),
+                                              cfg.repl_node_id) != p.replicas.end();
+                                const bool in_isr =
+                                    std::find(p.isr.begin(), p.isr.end(), cfg.repl_node_id) !=
+                                    p.isr.end();
+                                if (in_rep && !in_isr)
+                                    cluster_coord->request_join_isr(static_cast<uint32_t>(owner));
+                            }
+                        }
+                    }
+                }
                 break;
             }
             case repl::ReplWireType::catchup_req: {
-                if (ev.from_node > 0) {
-                    auto slice = reactor->catchup_repl_tail(ev.after_lsn);
-                    if (slice.status == repl::TailStatus::ok) {
+                if (ev.from_node <= 0)
+                    break;
+                auto* rep = reactor->repl_replica();
+                if (!rep || rep->role() != repl::ReplicaRole::primary)
+                    break;
+                const bool force_live = (ev.after_lsn == 0);
+                auto slice = force_live
+                                 ? repl::ReplTailLog::Slice{repl::TailStatus::truncated, 0,
+                                                            rep->last_lsn(), {}}
+                                 : reactor->catchup_repl_tail(ev.after_lsn);
+                if (slice.status == repl::TailStatus::ok) {
+                    if (slice.frames.empty()) {
+                        repl_transport->send_ack(
+                            ev.from_node,
+                            repl::Ack{cfg.repl_node_id, rep->current_epoch(), rep->last_lsn(), true,
+                                      static_cast<uint32_t>(owner)});
+                    } else {
                         for (const auto& frame : slice.frames)
                             repl_transport->send_batch_to(ev.from_node, frame);
+                    }
+                } else {
+                    const uint64_t now = now_ms();
+                    auto& last = last_live_export_ms[ev.from_node];
+                    if (last != 0 && now < last + 250)
+                        break;
+                    last = now;
+                    auto stream = rep->export_live_partition(now, 1024);
+                    maybe_persist_watermark();
+                    repl_transport->send_live_begin(ev.from_node, stream.partition_id, stream.epoch,
+                                                    stream.base_lsn);
+                    for (size_t i = 0; i < stream.encoded_chunks.size(); ++i) {
+                        repl_transport->send_live_chunk(ev.from_node, stream.partition_id,
+                                                        stream.epoch, static_cast<uint64_t>(i),
+                                                        stream.encoded_chunks[i]);
+                    }
+                    repl_transport->send_live_end(ev.from_node, stream.partition_id, stream.epoch,
+                                                  stream.base_lsn);
+                }
+                break;
+            }
+            case repl::ReplWireType::live_begin: {
+                live_import.active = true;
+                live_import.from_node = ev.from_node;
+                live_import.epoch = ev.epoch;
+                live_import.base_lsn = ev.after_lsn;
+                live_import.chunks.clear();
+                break;
+            }
+            case repl::ReplWireType::live_chunk: {
+                if (live_import.active && ev.epoch == live_import.epoch &&
+                    ev.from_node == live_import.from_node) {
+                    live_import.chunks.push_back(ev.payload);
+                }
+                break;
+            }
+            case repl::ReplWireType::live_end: {
+                if (live_import.active && ev.epoch == live_import.epoch &&
+                    ev.after_lsn == live_import.base_lsn &&
+                    ev.from_node == live_import.from_node) {
+                    repl::LivePartitionStream stream;
+                    stream.partition_id = ev.partition_id;
+                    stream.epoch = live_import.epoch;
+                    stream.base_lsn = live_import.base_lsn;
+                    stream.encoded_chunks = std::move(live_import.chunks);
+                    live_import.active = false;
+                    live_import.chunks.clear();
+                    if (auto* rep = reactor->repl_replica()) {
+                        auto res = repl::import_live_partition(*rep, stream, stream.epoch, now_ms());
+                        if (res.ok() && res.ack) {
+                            maybe_persist_watermark();
+                            repl_catchup_needed = false;
+                            if (ev.from_node > 0)
+                                repl_transport->send_ack(ev.from_node, *res.ack);
+                            if (cluster_coord)
+                                cluster_coord->request_join_isr(static_cast<uint32_t>(owner));
+                        }
                     }
                 }
                 break;
             }
             case repl::ReplWireType::hello:
                 break;
+            }
+        }
+        if (applied_batch && cluster_coord) {
+            repl_catchup_needed = false;
+            auto snap = cluster_coord->snapshot();
+            if (snap && owner < snap->partitions.size()) {
+                const auto& p = snap->partitions[owner];
+                const bool in_rep =
+                    std::find(p.replicas.begin(), p.replicas.end(), cfg.repl_node_id) !=
+                    p.replicas.end();
+                const bool in_isr =
+                    std::find(p.isr.begin(), p.isr.end(), cfg.repl_node_id) != p.isr.end();
+                if (in_rep && !in_isr)
+                    cluster_coord->request_join_isr(static_cast<uint32_t>(owner));
             }
         }
     }
@@ -328,6 +537,15 @@ struct Server {
             bool publishing = reactor->publishing();
             bool accepted = false;
             if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled() &&
+                !job->args.empty() && job->args[0] == "TOWER.REPL.RO" && job->args.size() >= 2) {
+                Args ro_cmd(job->args.begin() + 1, job->args.end());
+                const bool ro_resp3 = job->resp3;
+                accepted = reactor->dispatch(
+                    target, ro_cmd, ro_resp3, false, [this, cmd = ro_cmd, ro_resp3] {
+                        return execute(*engine, cmd, now_ms(), ro_resp3,
+                                       cfg.namespaces.empty() ? nullptr : &cfg.namespaces);
+                    });
+            } else if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled() &&
                 !job->args.empty() && upper(job->args[0]).starts_with("TOWER.REPL.")) {
                 Args cmd = job->args;
                 accepted = reactor->dispatch(target, job->args, job->resp3, false,
@@ -356,7 +574,7 @@ struct Server {
 #endif
         return candidate == password;
     }
-    void dispatch(Client& client, Args a) {
+    void dispatch(int fd, Client& client, Args a) {
         auto op = upper(a[0]);
         auto& out = client.output;
         ++commands;
@@ -444,7 +662,71 @@ struct Server {
             out += client.resp3 ? "%4\r\n" : "*8\r\n";
             out += bulk("server") + bulk("towerdb") + bulk("version") + bulk("0.1.0") +
                    bulk("proto") + integer(client.resp3 ? 3 : 2) + bulk("mode") +
-                   bulk("standalone");
+                   bulk(cfg.cluster_mode ? "cluster" : "standalone");
+            return;
+        }
+        if (op == "CLIENT" && a.size() >= 2) {
+            const std::string sub = upper(a[1]);
+            if (sub == "SETINFO" || sub == "SETNAME") {
+                out += "+OK\r\n";
+                return;
+            }
+            if (sub == "ID") {
+                out += integer(fd);
+                return;
+            }
+        }
+        if (op == "READONLY" && a.size() == 1) {
+            readonly_clients.insert(fd);
+            out += "+OK\r\n";
+            return;
+        }
+        if (op == "READWRITE" && a.size() == 1) {
+            readonly_clients.erase(fd);
+            out += "+OK\r\n";
+            return;
+        }
+        if (cfg.cluster_mode && cluster_coord && op == "CLUSTER") {
+            if (a.size() < 2) {
+                out += "-ERR wrong number of arguments for 'CLUSTER'\r\n";
+                return;
+            }
+            const std::string sub = upper(a[1]);
+            auto snap = cluster_coord->snapshot();
+            if (sub == "SLOTS") {
+                out += snap ? snap->cluster_slots_resp() : "*0\r\n";
+                return;
+            }
+            if (sub == "NODES") {
+                out += snap ? snap->cluster_nodes_resp(cfg.repl_node_id) : bulk("");
+                return;
+            }
+            if (sub == "INFO") {
+                out += snap ? snap->cluster_info_resp() : bulk("cluster_state:fail\r\n");
+                return;
+            }
+            if (sub == "KEYSLOT") {
+                if (a.size() != 3) {
+                    out += "-ERR wrong number of arguments for 'CLUSTER KEYSLOT'\r\n";
+                    return;
+                }
+                const auto scheme = snap ? snap->slot_scheme : cfg.slot_scheme;
+                out += integer(cluster::slot_of(a[2], scheme));
+                return;
+            }
+            if (sub == "MYID") {
+                out += bulk(cluster::Group0State::cluster_node_hex_id(cfg.repl_node_id));
+                return;
+            }
+            out += "-ERR unknown CLUSTER subcommand\r\n";
+            return;
+        }
+        if (cfg.cluster_mode && cluster_coord && op.starts_with("G0.")) {
+            auto res = cluster_coord->submit_command(std::move(a), wake_write_fd);
+            if (std::holds_alternative<std::string>(res))
+                out += std::get<std::string>(res);
+            else
+                client.pending = std::get<std::future<std::string>>(std::move(res));
             return;
         }
         // PING tests this authenticated connection. It has no storage
@@ -538,7 +820,44 @@ struct Server {
             // command. The binary routing key is never read or stored.
             a.pop_back();
         }
-        if (auto stride = multi_key_stride(op)) {
+        bool readonly_replica_read = false;
+        if (cfg.cluster_mode && cluster_coord && !maintenance && a.size() > 1 &&
+            op != "SELECT" && op != "PING" && op != "TOWER.COMMIT" && op != "TOWER.CHECKPOINT") {
+            auto snap = cluster_coord->snapshot();
+            if (!snap || snap->partitions.empty()) {
+                out += "-TRYAGAIN Partition temporarily unavailable\r\n";
+                return;
+            }
+            const uint16_t slot = cluster::slot_of(a[1], snap->slot_scheme);
+            if (auto stride = multi_key_stride(op)) {
+                for (size_t i = 1; i < a.size(); i += stride) {
+                    if (cluster::slot_of(a[i], snap->slot_scheme) != slot) {
+                        out += "-CROSSSLOT Keys in request don't hash to the same slot\r\n";
+                        return;
+                    }
+                }
+            }
+            const uint32_t pid = snap->partition_of_slot(slot);
+            const auto& part = snap->partitions[pid];
+            id = pid % cfg.shards;
+            if (part.primary_node != cfg.repl_node_id) {
+                const bool is_ro_read = (op == "GET" || op == "MGET" || op == "GETMETA" ||
+                                         op == "EXISTS" || op == "TTL" || op == "PTTL");
+                const bool is_replica =
+                    std::find(part.replicas.begin(), part.replicas.end(), cfg.repl_node_id) !=
+                    part.replicas.end();
+                if (readonly_clients.contains(fd) && is_ro_read && is_replica) {
+                    readonly_replica_read = true;
+                } else {
+                    auto nit = snap->nodes.find(part.primary_node);
+                    if (nit != snap->nodes.end() && nit->second.alive)
+                        out += snap->moved_reply(slot);
+                    else
+                        out += "-TRYAGAIN Partition temporarily unavailable\r\n";
+                    return;
+                }
+            }
+        } else if (auto stride = multi_key_stride(op)) {
             for (size_t i = 1; i < a.size(); i += stride)
                 if (shard(a[i]) != id) {
                     out += "-CROSSSLOT keys in different shards\r\n";
@@ -567,6 +886,47 @@ struct Server {
 #endif
                 requests->start(client.lane, sequence, get,
                                              steady_clock::now(), owner, id);
+        }
+        if (readonly_replica_read) {
+            if (group && id != owner) {
+                Args ro_fwd;
+                ro_fwd.reserve(a.size() + 1);
+                ro_fwd.push_back("TOWER.REPL.RO");
+                for (auto& tok : a)
+                    ro_fwd.push_back(std::move(tok));
+                auto& destination = group->inboxes[id];
+                if (cfg.reply_slots) {
+                    if (!client.slot) {
+                        client.slot = std::make_shared<ReplySlot>(owner);
+                        inbox->reply_slots.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    if (destination.post_slot(client.slot, std::move(ro_fwd), client.resp3, false))
+                        return;
+                } else {
+                    client.pending = destination.post(owner, std::move(ro_fwd), client.resp3, false);
+                    if (client.pending.valid())
+                        return;
+                }
+                inbox->rejected = ++rejected;
+                out += "-BUSY reactor inbox full\r\n";
+                return;
+            }
+            if (reactor) {
+                Args cmd = std::move(a);
+                const bool r3 = client.resp3;
+                if (!reactor->dispatch(client, cmd, r3, false, [this, cmd, r3] {
+                        return execute(*engine, cmd, now_ms(), r3,
+                                       cfg.namespaces.empty() ? nullptr : &cfg.namespaces);
+                    })) {
+                    ++rejected;
+                    out += "-BUSY shard queue full\r\n";
+                }
+                if (inbox) {
+                    inbox->rejected = rejected;
+                    snapshot();
+                }
+                return;
+            }
         }
         if (group && id != owner) {
             auto& destination = group->inboxes[id];
@@ -684,6 +1044,7 @@ struct Server {
         return true;
     }
     void drop_client(int fd) {
+        readonly_clients.erase(fd);
         if (reactor)
             reactor->disconnect(clients.at(fd));
         close(fd);
@@ -862,7 +1223,7 @@ struct Server {
                         c.timing.parsed = scratch::stamp();
 #endif
                     c.input.erase(0, used);
-                    dispatch(c, std::move(a));
+                    dispatch(fd, c, std::move(a));
                 } else if (c.input.size() >= 65536)
                     throw ProtocolError("frame too large");
                 c.needs_parse = used && !c.input.empty();
@@ -992,9 +1353,30 @@ struct Server {
                 throw std::runtime_error("incomplete shard set");
         }
         if (cfg.reactor && cfg.repl_node_id > 0 && !cfg.repl_listen.empty()) {
+            auto listen_ep = repl::parse_repl_endpoint(cfg.repl_listen, false);
             repl_transport = std::make_shared<repl::ReplTransport>(
-                cfg.repl_node_id, cfg.shards, repl::parse_repl_endpoint(cfg.repl_listen, false),
-                cfg.repl_peers);
+                cfg.repl_node_id, cfg.shards, listen_ep, cfg.repl_peers);
+            if (cfg.cluster_mode) {
+                cluster::ClusterCoordConfig cc;
+                cc.node_id = cfg.repl_node_id;
+                cc.host = cfg.repl_host;
+                cc.client_port = static_cast<int>(cfg.port);
+                cc.repl_port = listen_ep.port;
+                cc.owner_cores = static_cast<uint32_t>(cfg.shards);
+                cc.g0_voter_id = cfg.g0_voter_id;
+                cc.g0_voters = cfg.g0_voters;
+                cc.g0_raft_peers = cfg.g0_raft_peers;
+                cc.g0_dir = cfg.g0_dir;
+                cc.g0_partitions = static_cast<uint32_t>(cfg.g0_partitions);
+                cc.g0_rf = static_cast<uint32_t>(cfg.g0_rf);
+                cc.slot_scheme = cfg.slot_scheme;
+                cc.auto_failover = cfg.auto_failover;
+                cc.heartbeat_ms = cfg.g0_heartbeat_ms;
+                cc.timeout_ms = cfg.g0_timeout_ms;
+                cc.lease_ms = cfg.g0_lease_ms;
+                cluster_coord =
+                    std::make_shared<cluster::ClusterCoordinator>(std::move(cc), repl_transport);
+            }
         }
         if (cfg.reactor && cfg.shards > 1) {
 #ifdef __linux__
@@ -1060,6 +1442,7 @@ struct Server {
                             Server shard{cfg, &peers, i, &peers.inboxes[i]};
                             shard.requests = requests;
                             shard.repl_transport = repl_transport;
+                            shard.cluster_coord = cluster_coord;
 #ifdef TOWER_GAP_CLOCK
                             shard.poll_gaps = &gaps.samples()[i];
                             if (!resources.samples().empty())
@@ -1221,8 +1604,38 @@ struct Server {
         }
         reactor = std::make_unique<Reactor>(*device, *engine, profile.get(), opt,
                                             ReactorClock{cfg.trace_reclaim_cpu});
+        if (cfg.repl_node_id > 0 && reactor->repl_enabled()) {
+            const std::string wm_path = cfg.watermark_path(owner);
+            if (!wm_path.empty()) {
+                watermark_file.emplace(repl::WatermarkFile::open(wm_path));
+                if (!device->created && watermark_file->has_watermark()) {
+                    if (auto* rep = reactor->repl_replica()) {
+                        const uint64_t restored_ep =
+                            std::max(watermark_file->epoch(), rep->current_epoch());
+                        const uint64_t restored_lsn = watermark_file->lsn();
+                        rep->install_imported_state(restored_ep, restored_lsn);
+                        persisted_wm_epoch = restored_ep;
+                        persisted_wm_lsn = restored_lsn;
+                        if (!cfg.cluster_mode && cfg.repl_role == repl::ReplicaRole::primary)
+                            reactor->promote_repl_primary(restored_ep, cfg.repl_isr);
+                        else
+                            repl_catchup_needed = true;
+                    }
+                }
+            }
+        }
         if (repl_transport && reactor->repl_enabled()) {
-            reactor->set_repl_send([this](uint32_t /*pid*/, View encoded_frame) {
+            reactor->set_repl_send([this](uint32_t pid, View encoded_frame) {
+                if (cluster_coord) {
+                    auto snap = cluster_coord->snapshot();
+                    if (snap && pid < snap->partitions.size()) {
+                        for (int rid : snap->partitions[pid].replicas) {
+                            if (rid != cfg.repl_node_id)
+                                repl_transport->send_batch_to(rid, encoded_frame);
+                        }
+                        return;
+                    }
+                }
                 repl_transport->broadcast_batch(encoded_frame);
             });
         }
@@ -1309,6 +1722,7 @@ struct Server {
         if (group) {
             if (cfg.reply_slots)
                 slot_deliveries.reserve(Inbox::limit);
+            wake_write_fd = inbox->event[1];
             if (repl_transport)
                 repl_transport->attach_owner(owner, inbox->event[1]);
 #ifdef __linux__
@@ -1326,12 +1740,15 @@ struct Server {
                 nonblocking(wake[1]);
             }
             repl_transport->attach_owner(0, wake[1]);
+            wake_write_fd = wake[1];
         }
         if (!owner) {
             if (repl_transport)
                 repl_transport->start();
             if (listen(listener, 128))
                 throw std::runtime_error("listen failed");
+            if (cluster_coord)
+                cluster_coord->start();
             std::cout << "TowerDB ready "
                       << (cfg.mtls_bind.empty() ? "127.0.0.1" : "mtls://" + cfg.mtls_bind)
                       << ":" << cfg.port << " shards=" << cfg.shards
@@ -1384,9 +1801,13 @@ struct Server {
             if (watch)
                 watch->mark('S'); // prior socket service through this turn
             if (reactor) {
+                if (cluster_coord)
+                    reconcile_cluster_state();
                 if (repl_transport)
                     drain_repl_inbound();
                 reactor->advance();
+                if (watermark_file)
+                    maybe_persist_watermark();
             }
             if (watch)
                 watch->mark('A');
@@ -1549,6 +1970,8 @@ struct Server {
                 reactor->timing.active.add((before_poll - started) +
                                            (steady_clock::now() - after_poll));
         }
+        if (group && cluster_coord && !owner)
+            cluster_coord->stop();
         if (group && repl_transport && !owner)
             repl_transport->stop();
         if (group) {
@@ -1558,14 +1981,19 @@ struct Server {
             // accepted requests before the last commit and before pipes close.
             group->fence.arrive_and_wait();
             reactor->shutdown();
+            maybe_persist_watermark();
             snapshot();
             deliver();
             receive(Inbox::limit);
         }
-        if (reactor)
+        if (reactor) {
             reactor->shutdown();
+            maybe_persist_watermark();
+        }
         if (repl_transport && !group)
             repl_transport->attach_owner(0, -1);
+        if (cluster_coord && !owner)
+            cluster_coord->stop();
         if (repl_transport && !owner)
             repl_transport->stop();
         if (group) {

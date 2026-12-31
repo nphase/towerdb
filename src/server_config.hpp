@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 #pragma once
+#include "cluster_topology.hpp"
 #include "engine.hpp"
 #include "namespace_config.hpp"
 #include "reactor.hpp"
@@ -107,14 +108,46 @@ struct Config {
     repl::ReplicaRole repl_role = repl::ReplicaRole::primary;
     std::vector<int> repl_isr;
     std::string repl_listen;
+    std::string repl_host = "127.0.0.1";
     std::vector<repl::ReplEndpoint> repl_peers;
+    bool cluster_mode = false;
+    int g0_voter_id = 0;
+    std::vector<repl::ReplEndpoint> g0_voters;
+    std::vector<repl::ReplEndpoint> g0_raft_peers;
+    std::string g0_dir;
+    size_t g0_partitions = 0; // 0 = default to shards
+    size_t g0_rf = 3;
+    cluster::SlotScheme slot_scheme = cluster::SlotScheme::crc16_16384;
+    bool auto_failover = true;
+    uint64_t g0_heartbeat_ms = 100;
+    uint64_t g0_timeout_ms = 600;
+    uint64_t g0_lease_ms = 500;
+    std::string watermark_path(size_t owner_id) const {
+        if (file.empty() || repl_node_id <= 0)
+            return {};
+        return file + ".wm." + std::to_string(owner_id);
+    }
     bool read_only() const { return !recovery_id.empty(); }
 };
 inline Config options(int argc, char** argv) {
     Config c;
     bool repl_flags_set = false;
+    bool repl_role_set = false;
+    bool repl_lease_set = false;
     for (int i = 1; i < argc; ++i) {
         View k = argv[i];
+        if (k == "--cluster-mode") {
+            c.cluster_mode = true;
+            continue;
+        }
+        if (k == "--auto-failover") {
+            c.auto_failover = true;
+            continue;
+        }
+        if (k == "--no-auto-failover") {
+            c.auto_failover = false;
+            continue;
+        }
         if (k == "--read-only") {
             // One public continuity marker shared by every owner of this start.
             std::random_device source;
@@ -493,11 +526,13 @@ inline Config options(int argc, char** argv) {
             c.repl_epoch = number(v, std::numeric_limits<uint64_t>::max());
         } else if (k == "--repl-lease-ms") {
             repl_flags_set = true;
+            repl_lease_set = true;
             c.repl_lease_ms = number(v, 30000);
             if (c.repl_lease_ms < 50)
                 throw std::invalid_argument("--repl-lease-ms must be between 50 and 30000");
         } else if (k == "--repl-role") {
             repl_flags_set = true;
+            repl_role_set = true;
             if (v == "primary")
                 c.repl_role = repl::ReplicaRole::primary;
             else if (v == "backup")
@@ -510,9 +545,39 @@ inline Config options(int argc, char** argv) {
         } else if (k == "--repl-listen") {
             repl_flags_set = true;
             c.repl_listen = v;
+        } else if (k == "--repl-host") {
+            c.repl_host = std::string(v);
         } else if (k == "--repl-peers") {
             repl_flags_set = true;
             c.repl_peers = repl::parse_repl_peers_csv(v);
+        } else if (k == "--g0-voters") {
+            c.g0_voters = repl::parse_repl_peers_csv(v);
+        } else if (k == "--g0-voter-id") {
+            c.g0_voter_id = static_cast<int>(number(v, 0x7fffffff));
+        } else if (k == "--g0-raft-peers") {
+            c.g0_raft_peers = repl::parse_repl_peers_csv(v);
+        } else if (k == "--g0-dir") {
+            c.g0_dir = std::string(v);
+        } else if (k == "--g0-partitions") {
+            c.g0_partitions = number(v, 64);
+        } else if (k == "--g0-rf") {
+            c.g0_rf = number(v, 64);
+        } else if (k == "--slot-scheme") {
+            auto s = upper(v);
+            if (s == "CRC16" || s == "CRC16_16384" || s == "16384")
+                c.slot_scheme = cluster::SlotScheme::crc16_16384;
+            else if (s == "HASH65536" || s == "65536")
+                c.slot_scheme = cluster::SlotScheme::hash65536;
+            else
+                throw std::invalid_argument("--slot-scheme expects crc16 or hash65536");
+        } else if (k == "--g0-heartbeat-ms") {
+            c.g0_heartbeat_ms = number(v, 60000);
+        } else if (k == "--g0-timeout-ms") {
+            c.g0_timeout_ms = number(v, 300000);
+        } else if (k == "--g0-lease-ms") {
+            c.g0_lease_ms = number(v, 30000);
+            if (c.g0_lease_ms < 50)
+                throw std::invalid_argument("--g0-lease-ms must be between 50 and 30000");
         } else if (k == "--durability")
             c.mode = v;
 #ifdef TOWER_SPDK
@@ -738,6 +803,26 @@ inline Config options(int argc, char** argv) {
             (void)repl::parse_repl_endpoint(c.repl_listen, false);
         if (!c.repl_peers.empty() && c.repl_listen.empty())
             throw std::invalid_argument("--repl-peers requires --repl-listen");
+    }
+    if (c.cluster_mode) {
+        if (c.repl_node_id <= 0)
+            throw std::invalid_argument("--cluster-mode requires --repl-node-id");
+        if (c.repl_listen.empty())
+            throw std::invalid_argument("--cluster-mode requires --repl-listen");
+        if (c.g0_partitions == 0)
+            c.g0_partitions = c.shards;
+        if (c.g0_partitions > c.shards)
+            throw std::invalid_argument("--g0-partitions cannot exceed --shards");
+        if (!repl_lease_set)
+            c.repl_lease_ms = c.g0_lease_ms;
+        if (!repl_role_set)
+            c.repl_role = repl::ReplicaRole::backup;
+        if (c.g0_voters.empty() && c.g0_voter_id > 0) {
+            c.g0_voters.push_back(
+                repl::ReplEndpoint{c.g0_voter_id, c.repl_host, static_cast<int>(c.port)});
+        }
+        if (c.g0_voters.empty())
+            throw std::invalid_argument("--cluster-mode requires --g0-voters or --g0-voter-id");
     }
     if (!c.config_file.empty())
         c.namespaces = NamespaceTable::load_file(c.config_file);

@@ -938,10 +938,28 @@
             field("repl_delta_catchups", rs.delta_catchups);
             if (repl_transport) {
                 field("repl_transport_tls", repl_transport->tls_enabled() ? 1 : 0);
+                field("repl_connected_peers", repl_transport->connected_peers().size());
                 field("repl_frames_sent",
                       repl_transport->frames_sent.load(std::memory_order_relaxed));
                 field("repl_frames_received",
                       repl_transport->frames_received.load(std::memory_order_relaxed));
+            }
+        }
+        if (cfg.cluster_mode && cluster_coord) {
+            auto snap = cluster_coord->snapshot();
+            s += "# Cluster\r\n";
+            field("cluster_enabled", 1);
+            field("cluster_node_id", static_cast<size_t>(cfg.repl_node_id));
+            field("cluster_g0_voter", static_cast<size_t>(cfg.g0_voter_id));
+            field("cluster_g0_leader", cluster_coord->is_leader() ? 1 : 0);
+            field("cluster_g0_raft", cluster_coord->raft_enabled() ? 1 : 0);
+            field("cluster_auto_failover", cfg.auto_failover ? 1 : 0);
+            if (snap) {
+                field("cluster_topology_epoch", snap->topology_epoch);
+                field("cluster_known_nodes", snap->nodes.size());
+                field("cluster_partitions", snap->partitions.size());
+                s += std::string("cluster_slot_scheme:") +
+                     cluster::slot_scheme_name(snap->slot_scheme) + "\r\n";
             }
         }
         s += cfg.namespaces.info_summary();

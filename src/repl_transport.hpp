@@ -1045,7 +1045,8 @@ class ReplTransport {
                 }
             }
             if (!found) {
-                removed_peers_.erase(ep.node_id);
+                if (removed_peers_.erase(ep.node_id) > 0)
+                    reconnect_peers_.insert(ep.node_id);
                 peers_.push_back(std::move(ep));
             }
             peers_dirty_.store(true, std::memory_order_release);

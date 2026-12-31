@@ -207,7 +207,7 @@ struct Group0State {
                 }
             }
 
-            const bool is_master = partitions.empty() || !owned_ranges.empty();
+            const bool is_master = partitions.empty() || !owned_ranges.empty() || first_master == 0;
             const int cport = n.repl_port > 0 ? n.repl_port : (n.client_port + 10000);
 
             std::string flags;
