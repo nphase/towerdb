@@ -1,4 +1,4 @@
-# Partitioned Multi-Group Replication & Group-0 Primary-Backup (M13–M19)
+# Partitioned Multi-Group Replication & Group-0 Primary-Backup (M13–M20)
 
 ## Overview
 
@@ -111,6 +111,28 @@ TowerDB includes two complementary replication services sharing the same slot/to
   - Exercises three scenarios: (1) asymmetric partition & `LeaderLease` fencing (confirming isolated primaries reject reads/writes once `LeaderLease` expires, autonomous failover promotes an ISR backup, and healing rejoins the old primary cleanly), (2) `SIGKILL` storms during active `G0.REBALANCE` & lease boundaries with `WatermarkFile` auto-catchup, and (3) packet jitter + TCP resets under concurrent `CAS` and `INCRLIMIT`.
   - An independent Wing & Gong / interval-graph linearizability checker verifies four strict invariants: zero lost acknowledged `durable` writes, zero stale reads past `LeaderLease`, zero split-brain `INCRLIMIT` over-allocations (final durable counter equals sum of accepted deltas `<= limit`), and strict `CAS` atomicity / register linearizability.
 
+### 9. M20 Operational Tooling, Graceful `SIGTERM` Handoff, CI & Fuzzing
+- **Stock `redis-py` `RedisCluster` & multi-host listener support (`af47245`, `ce3c6b3`):**
+  - `towerd` implements `COMMAND`, `COMMAND COUNT`, and `COMMAND DOCS` (26-command metadata table covering core KV, AdTech primitives, and cluster commands) so stock `redis-py` `RedisCluster` clients discover key-position specs automatically.
+  - Added `--bind IPv4` (and automatic binding of `--repl-host` in multi-host `--cluster-mode` when `--bind` is omitted) so remote clients and peer hosts can reach the client RESP listener (`:6380`).
+- **Graceful `SIGTERM` primary handoff & clean `libraft` teardown (`d9885ee`):**
+  - On `SIGTERM` / `SIGINT`, `ClusterCoordinator::drain_primary_roles(timeout_ms = 800)` ([src/cluster_coord.hpp](../src/cluster_coord.hpp)) stops renewing local primary leases, selects the lowest-ID alive ISR backup (`pick_failover_target`) for every locally owned primary partition, submits `G0.REBALANCE`, and waits (up to 800 ms) for leadership handoff before stopping the worker loop.
+  - `ClusterCoordinator::stop()` invokes `consensus_close()` ([src/consensus.c](../src/consensus.c), [src/consensus.h](../src/consensus.h)) to cleanly close `libraft` and its `libuv` loop. Verified in [tests/graceful_handoff.py](../tests/graceful_handoff.py) (`graceful_handoff`) and on live GCE (`54 ms` clean exit on `libraft 0.22`).
+- **Cluster admin CLI (`towerctl cluster`, [src/cluster_admin.hpp](../src/cluster_admin.hpp), [tools/ctl.cpp](../tools/ctl.cpp)):**
+  - Operates against `towerd --cluster-mode` over plain TCP or TLS 1.3 mTLS (`--tls CA CERT KEY`) + `AUTH` (`--password PASS` or `TOWER_PASSWORD`):
+    - `towerctl cluster status HOST PORT` — prints topology epoch, slot scheme, node liveness, and per-partition primary/ISR/replica state from `G0.TOPOLOGY`.
+    - `towerctl cluster add-replica HOST PORT PID NODE_ID` — submits `G0.ADD_REPLICA`.
+    - `towerctl cluster remove-replica HOST PORT PID NODE_ID` — submits `G0.REMOVE_REPLICA`.
+    - `towerctl cluster rebalance HOST PORT PID NEW_PRIMARY [OWNER_CORE] [FORCE]` — submits `G0.REBALANCE`.
+    - `towerctl cluster failover HOST PORT PID NEW_PRIMARY [NOW_MS|FORCE]` — submits `G0.FAILOVER`.
+    - `towerctl cluster drain HOST PORT NODE_ID` — discovers all partitions where `NODE_ID` is primary and hands each off via `G0.REBALANCE` to its lowest-ID alive ISR backup (aborting if any partition lacks an eligible alive ISR backup).
+- **Zero-dependency Prometheus exporter ([tools/metrics_exporter.py](../tools/metrics_exporter.py)):**
+  - Python 3 stdlib HTTP server (`--targets HOST:PORT,...`, `--listen 127.0.0.1:9121`, `--once`, `--password`, `--timeout`, `--tls-ca`/`--tls-cert`/`--tls-key`) exposing `/metrics` and `/healthz` with `towerdb_up`, `towerdb_repl_epoch`, `towerdb_repl_lsn`, `towerdb_repl_connected_peers`, `towerdb_storage_pages_read_total`, `towerdb_storage_pages_written_total`, `towerdb_cache_hits_total`, `towerdb_cache_misses_total`, `towerdb_keys_total`, and cluster gauges (`towerdb_cluster_state`, `towerdb_cluster_epoch`, `towerdb_cluster_known_nodes`, `towerdb_cluster_slots_assigned`, `towerdb_cluster_slots_ok`). Verified alongside `towerctl cluster` in [tests/ops_ctl.py](../tests/ops_ctl.py) (`ops_ctl`).
+- **GitHub Actions CI, Fuzzing & Legacy Prototype Gating (`bdfca67`):**
+  - [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs `linux-raft-tls` (Ubuntu 24.04 with `libraft-dev` + OpenSSL, both Release and ASan+UBSan, plus `tests/fill_results.py --check`) and `macos` (macOS 14 Release) across the 11-test cluster/ops/fuzz CTest matrix.
+  - [tests/fuzz/](../tests/fuzz/README.md) provides three `libFuzzer` harnesses (`fuzz_resp.cpp`, `fuzz_wire.cpp`, `fuzz_watermark.cpp`) plus a deterministic CTest smoke runner (`fuzz_smoke`, 3,000+ seeded/boundary/bit-flipped inputs in < 2 s).
+  - CMake option `TOWER_LEGACY_PROTOTYPES` (default `ON`) gates building and testing the standalone `tower_cluster` and `tower_pb` prototype binaries when `-DTOWER_RAFT=ON`, allowing production builds (`-DTOWER_LEGACY_PROTOTYPES=OFF`) to compile only unified `towerd` + `towerctl`.
+
 ## Verification
 
 - **Platform-independent unit & integration tests (verified under Release and ASan+UBSan):**
@@ -133,8 +155,13 @@ TowerDB includes two complementary replication services sharing the same slot/to
   - **Online `G0.REBALANCE` (`p0`: node 1 → node 2, 500 keys):** **17.9 ms** (**12× faster** than M14's `213.9 ms`, `live_exports=1`, `live_imports=1`, zero catchup storm).
   - **Live `SIGKILL` failover (`m15-2` killed, Group 0 leader + primary of both `p0` & `p1`):** **289.0 ms** total recovery + non-forced `G0.FAILOVER` promotion (`epoch=9`) + post-failover NVMe write/read.
 
+  - [tests/graceful_handoff.py](../tests/graceful_handoff.py) (`graceful_handoff`) and [tests/ops_ctl.py](../tests/ops_ctl.py) (`ops_ctl`): verify `SIGTERM` primary leadership handoff (`drain_primary_roles` + `consensus_close`), `towerctl cluster status|add-replica|remove-replica|rebalance|failover|drain`, and `tools/metrics_exporter.py` Prometheus `/metrics` scraping.
+  - [tests/fuzz/fuzz_smoke.cpp](../tests/fuzz/fuzz_smoke.cpp) (`fuzz_smoke`): deterministic 3,000+ input smoke suite exercising the RESP, wire-codec (`TWRPB01`/`TWRACK1`/`TWRLIVE1`/`TWRG0_1`/`TWRXFER1`/`TWRXFER2`), and A/B `WatermarkFile` `libFuzzer` targets.
+- **Four-host GCE C3 Titanium NVMe benchmark — M20 unified `towerd --cluster-mode` ([m12-qualification.md](m12-qualification.md#7-m20-four-host-gce-c3-titanium-nvme-qualification-unified-towerd---cluster-mode)):** Across 3× `c3-standard-4-lssd` Titanium Local NVMe voters + 1× `c3-standard-4` data-only node (`--direct --durability durable`, 3-voter `libraft 0.22` Group 0 + inter-VM TLS 1.3 mTLS): 11/11 Linux CTests passed on `n1`, 1,000 durable `SET`s over stock `redis-py` `RedisCluster` **p50 = 1.543 ms / p99 = 2.594 ms**, 2,000 leader-lease `GET`s **p50 = 0.243 ms / p99 = 0.304 ms**, 4th data-only node `TWRLIVE1` auto-join (`376` keys / `lsn=393`), `tools/metrics_exporter.py --once` verified across all 4 hosts, and `SIGTERM` exited cleanly in **54 ms** via `consensus_close()`. Multi-host qualification uncovered and fixed `--bind` (`ce3c6b3`) and `libraft` election startup blocking (`e3dfb1c`), and identified moving `consensus_poll()` onto a dedicated thread as a follow-up.
+
 ## Remaining Future Work
-- Repeat the multi-node `towerd --repl-listen --repl-peers` qualification on physical enterprise PLP NVMe + switched PDU hardware (alongside `tools/baremetal_qual.py` 72-hour wear testing).
+- Move `consensus_poll()` in `ClusterCoordinator` onto a dedicated thread decoupled from synchronous `forward_to_voter()` RPCs so 4+ node `libraft` Group 0 clusters avoid `TRYAGAIN` election churn during heavy topology updates (and re-verify live multi-host `towerctl cluster rebalance` + `SIGKILL` failover on GCE).
+- Repeat the multi-node `towerd --cluster-mode` qualification on physical enterprise PLP NVMe + switched PDU hardware (alongside `tools/baremetal_qual.py` 72-hour wear testing).
 
 ---
 
@@ -193,10 +220,11 @@ Keep `libraft` as the correctness baseline and **demote Raft to the control plan
    - **Short outage / rolling restart:** Reconnecting replicas present their last durable `(epoch, lsn)` per partition; the Primary streams only the recent tail from its circular log without a full scan.
    - **Long outage / new node / rebalance:** The Primary streams live, non-expired records for the partition directly from its index/circular log (generalizing `SlotTransfer`) while forwarding concurrent writes, then flips ownership atomically via a single Group 0 epoch update.
 
-### Implementation Status of the Transition Path (M15–M19)
+### Implementation Status of the Transition Path (M15–M20)
 1. **Kept reference baseline:** `tower_cluster` Multi-Raft (`tests/cluster.py`, `tests/cluster_multigroup.py`) remains intact as the linearizability & fault-injection reference.
 2. **Implemented Group 0 control plane:** [src/group0.hpp](../src/group0.hpp) (`Group0State`, `G0.*`, `TWRG0_1` snapshots, declustered core-affine placement) wired over `libraft` ([src/consensus.c](../src/consensus.c)) inside `tower_pb` ([src/pb_node.cpp](../src/pb_node.cpp)).
 3. **Implemented selectable 16,384 CRC16 Redis Cluster slots:** `SlotScheme::crc16_16384` + `{hash_tag}` in [src/cluster_topology.hpp](../src/cluster_topology.hpp), selectable via `--slot-scheme hash65536|crc16` in `tower_cluster`, `tower_pb`, and `towerd --cluster-mode`.
 4. **Implemented Unified Circular-Log Primary-Backup engine:** [src/primary_backup.hpp](../src/primary_backup.hpp) (`TWRPB01`, `ReplTailLog`, `QuorumTracker`, `PartitionReplica`, `TWRLIVE1` live streaming) verified in [tests/primary_backup.cpp](../tests/primary_backup.cpp) and wired into `tower_pb` ([src/pb_node.cpp](../src/pb_node.cpp), [tests/pb_cluster.py](../tests/pb_cluster.py)).
 5. **Embedded into `BasicReactor` & networked transport (M17–M18):** [src/reactor_repl.hpp](../src/reactor_repl.hpp) embeds `PartitionReplica` and `QuorumTracker` directly inside `BasicReactor` ([src/reactor.hpp](../src/reactor.hpp)) with exact 1× write amplification (`record_staged_batch()`), ack epoch fencing, fast-path `default_ttl_ms` preservation, and non-blocking TCP / TLS 1.3 mTLS `ReplTransport` ([src/repl_transport.hpp](../src/repl_transport.hpp)).
 6. **Unified into `towerd --cluster-mode` with autonomous failover, $N$-node scaling & chaos qualification (M19):** [src/cluster_coord.hpp](../src/cluster_coord.hpp) and [src/repl_watermark.hpp](../src/repl_watermark.hpp) unify Group 0 control plane, autonomous `G0.SWEEP_DEAD` + `G0.FAILOVER`, decoupled data-only nodes (`G0.ADD_REPLICA`/`REMOVE_REPLICA`, dynamic `ReplTransport::add_peer()`), `TWRLIVE1` streaming, A/B `WatermarkFile` auto-catchup, stock Redis Cluster protocol (`CLUSTER SLOTS|NODES|INFO|KEYSLOT|MYID`, `READONLY`/`READWRITE`, `-MOVED`/`-TRYAGAIN`), and Jepsen-style linearizability testing ([tools/chaos_qual.py](../tools/chaos_qual.py), [tests/chaos_linearizability.py](../tests/chaos_linearizability.py)).
+7. **Operationalized for multi-host production workflows (M20):** Added `COMMAND` table (`af47245`), `--bind` (`ce3c6b3`), graceful `SIGTERM` primary handoff + `consensus_close()` (`d9885ee`), `towerctl cluster` admin CLI ([src/cluster_admin.hpp](../src/cluster_admin.hpp)), Prometheus `/metrics` exporter ([tools/metrics_exporter.py](../tools/metrics_exporter.py)), GitHub Actions CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)), `tests/fuzz/` (`fuzz_smoke` + `libFuzzer`), `TOWER_LEGACY_PROTOTYPES` CMake gating, and 4-host GCE C3 Titanium NVMe qualification ([m12-qualification.md](m12-qualification.md#7-m20-four-host-gce-c3-titanium-nvme-qualification-unified-towerd---cluster-mode)).

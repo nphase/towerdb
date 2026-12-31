@@ -24,7 +24,7 @@ The default listener binds only IPv4 loopback. Optional TOWER_PASSWORD enables A
 
 The native server blocks SIGINT and SIGTERM before starting its workers. One additional thread sleeps in sigwait and sets the shared stop flag in ordinary thread context. Startup errors wake that waiter with a thread-directed signal so an invalid configuration can still exit. The waiter needs no dedicated CPU. Seastar keeps its own reactor signal handling.
 
-An idle native worker server can take a poll interval (up to 100 ms) to notice the flag. Draining admitted work and committing pending writes can take longer. Wait for a clean exit before reusing a data directory or namespace. A graceful stop commits buffered changes. Buffered acknowledgments still have no power-loss guarantee.
+An idle native worker server can take a poll interval (up to 100 ms) to notice the flag. Draining admitted work and committing pending writes can take longer. In `--cluster-mode`, `SIGTERM`/`SIGINT` also invokes `ClusterCoordinator::drain_primary_roles()` (up to 800 ms) to stop primary lease renewals and proactively hand off locally owned primary partitions via `G0.REBALANCE` to alive ISR backups before calling `consensus_close()` to tear down `libraft` cleanly (verified in [tests/graceful_handoff.py](../tests/graceful_handoff.py)). Wait for a clean exit before reusing a data directory or namespace. A graceful stop commits buffered changes. Buffered acknowledgments still have no power-loss guarantee.
 
 The change followed a macOS ThreadSanitizer crash during shutdown. The asynchronous handler interrupted an instrumented socket receive and tried to acquire a sanitizer lock again while storing the stop flag. A separate report showed the same stack inside a deallocation. These crashes are distinct from the [unresolved SPDK timeout](appends.md#recovery-under-load).
 
@@ -32,6 +32,7 @@ The [native signal test](../tests/native_signals.py) alternates SIGINT and SIGTE
 
 ## Options and semantics
 
+- `--bind IPv4` sets the IPv4 address for the plaintext client RESP listener (default `127.0.0.1`). In `--cluster-mode`, if `--bind` is omitted and `--repl-host` is set to a non-loopback IPv4 address, the client listener automatically binds `--repl-host` so remote cluster clients and peers can reach `--port`.
 - `--config PATH` loads a TOML [namespace configuration file](#namespace-configuration---config) ([src/namespace_config.hpp](../src/namespace_config.hpp)) defining per-prefix durability tiers, flush intervals, and automatic `default_ttl` policies. `INFO` reports `namespaces:<N>` plus one `namespace_<name>` line per configured namespace, and `CONFIG GET` exposes `tower-config` and `tower-namespaces`.
 - `--mtls-bind IPv4` replaces the plaintext listener with [native mutual TLS](native-tls.md) at the selected `--port`. Use an explicit private or loopback address, a dedicated client CA, a server PEM and a nonempty password. INFO reports `native_mtls:1` when active.
 - Linux `--handshake-cpu N` assigns TLS handshakes to a [dedicated CPU](native-tls.md#dedicated-handshake-cpu). Supply one additional allowed CPU, `--reactor` and `--mtls-bind`. The accepting owner handles AUTH and commands.
@@ -580,7 +581,8 @@ With `--overlap-reads`, INFO reports `overlap_reads:1`. The counters accumulate 
 | `--cluster-mode` | off | Enable embedded Group 0 coordination, autonomous failover, and Redis Cluster routing. Defaults `--repl-role` to `backup` and `--repl-lease-ms` to `--g0-lease-ms` unless explicitly set. |
 | `--repl-node-id ID` | `0` (off) | Positive unique node ID (`1..N`). Nodes `4..N` without `--g0-voter-id` join as data-only nodes. |
 | `--repl-listen IP:PORT` | — | Inter-node TCP / TLS 1.3 mTLS replication listener (`ReplTransport`). |
-| `--repl-host IP` | `127.0.0.1` | Advertised host address registered in Group 0 (`G0.REGISTER`). |
+| `--repl-host IP` | `127.0.0.1` | Advertised host address registered in Group 0 (`G0.REGISTER`); also used as the client listener bind address in `--cluster-mode` when `--bind` is omitted. |
+| `--bind IPv4` | `127.0.0.1` | Explicit IPv4 bind address for the plaintext client RESP listener. |
 | `--g0-voters ID=IP:PORT,...` | — | Client-port endpoints of Group 0 voter nodes (required on data-only nodes and multi-node clusters). |
 | `--g0-voter-id ID` | `0` | Assigns this node a Group 0 voter role (`0` = data-only node). |
 | `--g0-raft-peers ID=IP:PORT,...` | — | 3-voter `libraft` peer addresses (`ID` in `1..3`) when built with `-DTOWER_RAFT=ON`. When omitted, the lowest-ID voter runs an embedded single-coordinator Group 0 using the same `Group0State` + `G0.*` protocol. |
@@ -603,6 +605,7 @@ In `--cluster-mode`, `towerd` serves standard Redis Cluster discovery and routin
 - **`CLUSTER KEYSLOT <key>`:** Returns the integer hash slot of `<key>` under the active `--slot-scheme` (honoring `{hash_tag}` in `crc16` mode).
 - **`CLUSTER MYID`:** Returns this node's 40-hex-character cluster ID.
 - **`READONLY` / `READWRITE`:** Per-connection toggle (`+OK`). After `READONLY`, read-only keyed commands (`GET`, `MGET`, `GETMETA`, `EXISTS`, `TTL`, `PTTL`) directed at a node that holds a replica of the key's partition are served locally instead of redirecting; writes still redirect to the primary. `READWRITE` restores strict primary routing.
+- **`COMMAND`, `COMMAND COUNT`, `COMMAND DOCS`:** Returns TowerDB's 26-command Redis command table (`name`, `arity`, `flags`, `first_key`, `last_key`, `step`) covering core KV, AdTech primitives (`INCRLIMIT`, `GETMETA`, `TOUCHTTL`, `CAS`), and cluster commands so stock `redis-py` `RedisCluster` clients resolve key positions automatically. `COMMAND COUNT` returns `:26`; `COMMAND DOCS` returns an empty RESP2 array (`*0`) or RESP3 map (`%0`).
 
 ### `-MOVED`, `-TRYAGAIN` & `-CROSSSLOT` routing
 
@@ -628,6 +631,28 @@ When `--cluster-mode` is active, `INFO` appends a `# Cluster` section:
 | `cluster_known_nodes` | Number of nodes registered in `Group0State`. |
 | `cluster_partitions` | Number of initialized partitions in `Group0State`. |
 | `cluster_slot_scheme` | Active slot scheme (`crc16_16384` or `hash65536`). |
+
+### Operational tooling (`towerctl cluster`, Prometheus `/metrics`, CI & fuzzing)
+
+- **Cluster admin CLI (`towerctl cluster`, [src/cluster_admin.hpp](../src/cluster_admin.hpp), [tools/ctl.cpp](../tools/ctl.cpp)):** Manages live `towerd --cluster-mode` topologies over plain TCP or TLS 1.3 mTLS (`--tls CA CERT KEY`) + `AUTH` (`--password PASS` or `TOWER_PASSWORD`):
+  ```sh
+  ./build/towerctl cluster status [--tls CA CERT KEY] [--password PASS] HOST PORT
+  ./build/towerctl cluster add-replica HOST PORT PID NODE_ID
+  ./build/towerctl cluster remove-replica HOST PORT PID NODE_ID
+  ./build/towerctl cluster rebalance HOST PORT PID NEW_PRIMARY [OWNER_CORE] [FORCE]
+  ./build/towerctl cluster failover HOST PORT PID NEW_PRIMARY [NOW_MS|FORCE]
+  ./build/towerctl cluster drain HOST PORT NODE_ID
+  ```
+  `drain` discovers every partition where `NODE_ID` is primary via `G0.TOPOLOGY` and hands each off via `G0.REBALANCE` to its lowest-ID alive ISR backup (aborting if any partition has no eligible alive ISR backup).
+- **Prometheus exporter ([tools/metrics_exporter.py](../tools/metrics_exporter.py)):** Zero-dependency Python 3 stdlib exporter scraping `INFO` and `CLUSTER INFO` over TCP or TLS 1.3 mTLS:
+  ```sh
+  python3 -B tools/metrics_exporter.py --targets 10.128.0.31:6380,10.128.0.32:6380 --listen 127.0.0.1:9121
+  # One-shot exposition to stdout:
+  python3 -B tools/metrics_exporter.py --targets 127.0.0.1:6380 --once
+  ```
+  Serves `/metrics` and `/healthz`, exporting `towerdb_up`, `towerdb_repl_epoch`, `towerdb_repl_lsn`, `towerdb_repl_connected_peers`, `towerdb_storage_pages_read_total`, `towerdb_storage_pages_written_total`, `towerdb_cache_hits_total`, `towerdb_cache_misses_total`, `towerdb_keys_total`, and cluster gauges (`towerdb_cluster_state`, `towerdb_cluster_epoch`, `towerdb_cluster_known_nodes`, `towerdb_cluster_slots_assigned`, `towerdb_cluster_slots_ok`). Supports `--password`, `--timeout`, `--tls-ca`, `--tls-cert`, and `--tls-key`. Covered with `towerctl cluster` in [tests/ops_ctl.py](../tests/ops_ctl.py) (`ops_ctl`).
+- **Build gating (`TOWER_LEGACY_PROTOTYPES`):** When building with `-DTOWER_RAFT=ON`, set `-DTOWER_LEGACY_PROTOTYPES=OFF` (default `ON`) to skip building the standalone `tower_cluster` and `tower_pb` prototype binaries and compile only unified `towerd` + `towerctl`.
+- **CI & fuzzing:** [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs Ubuntu 24.04 (`-DTOWER_RAFT=ON`, Release + ASan+UBSan, plus `tests/fill_results.py --check`) and macOS 14 (Release). [tests/fuzz/](../tests/fuzz/README.md) provides `libFuzzer` targets (`fuzz_resp.cpp`, `fuzz_wire.cpp`, `fuzz_watermark.cpp`) and the deterministic `fuzz_smoke` CTest target (3,000+ inputs in < 2 s).
 
 ## Testing
 

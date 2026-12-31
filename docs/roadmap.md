@@ -15,7 +15,7 @@ The [single-node server](server.md) implements a binary-safe subset of [RESP2/RE
 | Write | SET with NX, XX, EX, PX and KEEPTTL, CAS, [owner-local MSETNX](server.md#atomic-conditional-inserts), MSET, GETDEL, DEL, UNLINK |
 | Expiry | EXPIRE, PEXPIRE, TOUCHTTL, TTL, PTTL, PERSIST |
 | Counter | INCR, INCRBY, DECR, DECRBY, INCRLIMIT |
-| Operations | INFO, DBSIZE, CONFIG GET, TOWER.COMMIT, TOWER.CHECKPOINT |
+| Operations | INFO, DBSIZE, CONFIG GET, COMMAND (COUNT, DOCS), TOWER.COMMIT, TOWER.CHECKPOINT |
 | Cluster / Group 0 | `CLUSTER SLOTS\|NODES\|INFO\|KEYSLOT\|MYID`, `READONLY`/`READWRITE`, `-MOVED`/`-TRYAGAIN`, `TOWER.SLOT`/`GROUP`/`TOPOLOGY`/`ROLES`, `TOWER.FENCE`/`IMPORT`/`COMMIT_MOVE`, `G0.*` ([replication.md](replication.md), [server.md](server.md#cluster-mode---cluster-mode)) |
 
 Test actual client libraries and differential command behavior against Redis. Document errors, TTL transitions, conditional outcomes and integer overflow. Preserve atomicity for commands that promise it. Reject unsupported operations explicitly. Defer collections, streams, Lua, general transactions and range scans.
@@ -57,7 +57,7 @@ Rough engineering effort, subject to overlap, hardware access and changing scope
 | M7 | Fault injection, fuzzing, endurance, upgrades and operational tooling | 8–12 weeks |
 | M8 | Partition migration, replication, quorum, failover and split-brain tests | 6–12 additional months |
 
-### Consolidation, hardware qualification & clustering milestones (M9–M19)
+### Consolidation, hardware qualification & clustering milestones (M9–M20)
 
 Following the initial M0–M8 alpha exploration, the next engineering milestones focus on tightening core integrity, paying down experimental sprawl, moving qualification onto dedicated bare-metal hardware, and separating the replication control and data planes.
 
@@ -74,6 +74,7 @@ Following the initial M0–M8 alpha exploration, the next engineering milestones
 | M17 | Embed zero-hop `PartitionReplica` + `QuorumTracker` directly inside `BasicReactor` (`src/reactor_repl.hpp`, `src/reactor.hpp`, `tests/reactor_repl.cpp`) with exact 1× circular-log write amplification, ack epoch fencing, `LeaderLease` read/write gating, and fast-path `default_ttl_ms` preservation | M15–M16 |
 | M18 | Add `TWRACK1` wire codec (`src/primary_backup.hpp`), non-blocking TCP / TLS 1.3 mTLS `ReplTransport` (`src/repl_transport.hpp`), `towerd --repl-listen --repl-peers` / `TOWER.REPL.*` control surface, and multi-node integration suite (`tests/towerd_repl.py`) | M17 |
 | M19 | Unify Group 0 control plane into `towerd --cluster-mode` (`src/cluster_coord.hpp`), add autonomous failover (`G0.SWEEP_DEAD` + lease expiry + `G0.FAILOVER`), decoupled $N$-node scaling (`G0.ADD_REPLICA`/`REMOVE_REPLICA`, dynamic `ReplTransport::add_peer()`, `TWRLIVE1` live streaming, double-buffered A/B `WatermarkFile` in `src/repl_watermark.hpp`), stock Redis Cluster compatibility (`CLUSTER SLOTS\|NODES\|INFO\|KEYSLOT\|MYID`, `READONLY`/`READWRITE`, `-MOVED`/`-TRYAGAIN`), and Jepsen-style chaos & linearizability qualification (`tools/chaos_qual.py`, `tests/chaos_linearizability.py`, `tests/towerd_cluster.py`) | M18 |
+| M20 | Add stock `redis-py` `COMMAND` / `COMMAND COUNT` / `COMMAND DOCS` table (`af47245`), multi-host `--bind` (`ce3c6b3`), graceful `SIGTERM` primary handoff (`drain_primary_roles`) + clean `libraft` teardown (`consensus_close`, `tests/graceful_handoff.py`), `towerctl cluster` admin CLI (`status\|add-replica\|remove-replica\|rebalance\|failover\|drain`), zero-dependency Prometheus `/metrics` exporter (`tools/metrics_exporter.py`, `tests/ops_ctl.py`), GitHub Actions CI (`.github/workflows/ci.yml`), `tests/fuzz/` (`fuzz_smoke` + `libFuzzer`), `TOWER_LEGACY_PROTOTYPES` CMake gating, and 4-host GCE C3 Titanium NVMe qualification (`docs/m12-qualification.md`) | M19 |
 
 A first benchmarkable alpha in roughly three months and a single-node production candidate in 9–12 months assume 2–3 experienced engineers and parallel work. Distributed production readiness could take 12–24 months or longer. These estimates are planning ranges.
 

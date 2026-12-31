@@ -1,8 +1,8 @@
 # TowerDB engineering tasks
 
-See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **M9–M19 consolidation, qualification & clustering**) and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
+See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **M9–M20 consolidation, qualification & clustering**) and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
 
-## Consolidation, qualification & clustering milestones (M9–M19)
+## Consolidation, qualification & clustering milestones (M9–M20)
 
 ### M9 — Core engine integrity & anomaly closure
 - [x] Reject checksum-valid deletion records, changed expiry flags and changed size classes at live index positions (`src/engine.cpp`: `decode_indexed`, `Engine::load`, `Engine::inspect_get`, `Engine::reclaim`, `Engine::visit_committed`). Covered GET, MGET (sync + async, whole-page + sector), two-bank checkpoint copying and ring cleanup before publication, including packed records and cold reopen (`tests/engine.cpp`, `tests/async_mget.cpp`).
@@ -61,6 +61,14 @@ See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **
 - [x] Implemented decoupled Group 0 voters vs arbitrary $N$ data-only nodes (`--repl-node-id 4..N`), runtime `G0.ADD_REPLICA` / `G0.REMOVE_REPLICA` / `G0.JOIN_ISR` (`src/group0.hpp`), dynamic `ReplTransport::add_peer()` / `remove_peer()` mesh sync and `TWRLIVE1` live-record streaming (`live_begin`/`live_chunk`/`live_end` in `src/repl_transport.hpp`), crash-safe double-buffered A/B `WatermarkFile` (`src/repl_watermark.hpp`) auto-catchup on restart, and autonomous self-healing failover (`G0.SWEEP_DEAD` + lease expiry + automatic `G0.FAILOVER`).
 - [x] Implemented stock Redis Cluster client compatibility in `towerd --cluster-mode`: `CLUSTER SLOTS`, `CLUSTER NODES`, `CLUSTER INFO`, `CLUSTER KEYSLOT`, `CLUSTER MYID`, `READONLY` / `READWRITE` replica reads, `-MOVED` / `-TRYAGAIN` / `-CROSSSLOT` routing, and `INFO` `# Cluster` telemetry; verified in `tests/cluster_topology.cpp`, `tests/repl_transport_test.cpp`, and `tests/towerd_cluster.py` under Release and ASan+UBSan.
 - [x] Built Jepsen-style chaos & linearizability qualification harness (`tools/chaos_qual.py`, `tests/chaos_linearizability.py`, CTest `chaos_linearizability`) with userspace TCP fault injection (`ChaosProxy`) covering asymmetric partitions + `LeaderLease` fencing, `SIGKILL` storms during `G0.REBALANCE` + `WatermarkFile` auto-catchup, packet jitter / TCP resets, and Wing & Gong linearizability verification of `durable` `SET`/`GET`/`CAS`/`INCRLIMIT`.
+
+### M20 — Ops Tooling, Graceful `SIGTERM` Handoff, CI/Fuzzing & 4-Host GCE C3 Qualification
+- [x] Implemented Redis `COMMAND` / `COMMAND COUNT` / `COMMAND DOCS` table in `towerd` (`af47245`) for stock `redis-py` `RedisCluster` clients and added multi-host `--bind` / `--repl-host` client listener binding (`ce3c6b3`).
+- [x] Implemented graceful `SIGTERM` primary leadership handoff (`ClusterCoordinator::drain_primary_roles()`) and clean `libraft` teardown (`consensus_close()`, `d9885ee`), verified by `tests/graceful_handoff.py` (`graceful_handoff`).
+- [x] Added `towerctl cluster status|add-replica|remove-replica|rebalance|failover|drain` (`src/cluster_admin.hpp`, `tools/ctl.cpp`) and zero-dependency Prometheus `/metrics` exporter (`tools/metrics_exporter.py`), verified by `tests/ops_ctl.py` (`ops_ctl`).
+- [x] Added GitHub Actions CI (`.github/workflows/ci.yml`: Linux Raft+TLS Release & ASan+UBSan, macOS Release), `tests/fuzz/` (`fuzz_resp.cpp`, `fuzz_wire.cpp`, `fuzz_watermark.cpp`, deterministic CTest `fuzz_smoke`), and `TOWER_LEGACY_PROTOTYPES` CMake gating (`bdfca67`).
+- [x] Qualified unified `towerd --cluster-mode` on 4 GCE C3 Titanium NVMe hosts (`--direct --durability durable`, 3-voter `libraft 0.22` Group 0 + inter-VM TLS 1.3 mTLS): 11/11 Linux CTests passed, 1,000 durable `SET`s **p50 1.543 ms / p99 2.594 ms**, 2,000 leader-lease `GET`s **p50 0.243 ms / p99 0.304 ms**, 4th data-only node `TWRLIVE1` bootstrap (`376` keys / `lsn=393`), `tools/metrics_exporter.py --once` verified, `SIGTERM` clean exit in **54 ms**, fixed `libraft` startup deadlock (`e3dfb1c`), and audited full GCP teardown empty (`docs/m12-qualification.md`).
+- [ ] Follow-up: move `consensus_poll()` in `ClusterCoordinator` onto a dedicated thread decoupled from blocking `forward_to_voter()` RPCs to eliminate `TRYAGAIN` election churn under 4+ node `libraft` load, then re-verify live multi-host `towerctl cluster rebalance` and `SIGKILL` failover.
 
 ## Detailed experiment backlog (M0–M8 carryover)
 

@@ -1,4 +1,4 @@
-# M9–M14 Cloud NVMe Qualification & Scale Summary
+# M9–M20 Cloud NVMe Qualification & Scale Summary
 
 This note records the live two-host and three-host Google Cloud SPDK PCIe qualification runs completed across **N2 Local NVMe** (`n2-standard-16` + `n2-standard-8`, compact placement, `us-central1-a`) and **C3 Titanium Local NVMe** (`c3-standard-8-lssd`, `c3-standard-22-lssd`, and 3× `c3-standard-4-lssd` SPDK Raft voters, compact placement, `us-central1-a`), alongside the M9–M14 core integrity, modularization, and Raft cluster verification runs.
 
@@ -102,7 +102,31 @@ Measured on the exact same 4-VM collocated GCE C3 Titanium NVMe topology (3× `c
 
 Exact 1× circular-log write amplification on real Titanium NVMe was confirmed via `INFO`: `frequency_caps` produced **exactly `2,000` 4 KiB pages and `2,000` sync barriers identically on all 3 SSDs** (1 data + 1 descriptor page per durable commit, zero separate Raft WAL), while `profiles` (`84` pages / `14–16` barriers) and `audiences` (`85–88` pages / `10–12` barriers) batched ~12× fewer pages and >125× fewer flushes. M16 primitives (`INCRLIMIT`, `GETMETA`, `CAS`, `TOUCHTTL`) were verified live on the same 3-host cluster.
 
-## 7. Linux Raft Cluster & Security Verification
+## 7. M20 Four-Host GCE C3 Titanium NVMe Qualification (Unified `towerd --cluster-mode`)
+
+Measured across **4 compact-collocated GCE C3 VMs** (`project=towerdb-517911`, `towerdb-m20-compact`, `us-central1-a`: 3× `c3-standard-4-lssd` Titanium Local NVMe hosts `n1..n3` at `10.128.0.31..33` + 1× `c3-standard-4` data-only host `n4`) running unified `towerd --cluster-mode --direct --durability durable` with **3-voter `libraft 0.22.0` Group 0** and **inter-VM TLS 1.3 mTLS** (`repl_transport_tls=1`), built on Ubuntu 24.04 (`GCC 13.3.0`, `libuv 1.48.0`, `-DCMAKE_BUILD_TYPE=Release -DTOWER_RAFT=ON`, 0 warnings / 0 errors; `consensus_close()` compiles cleanly against `libraft 0.22.0`).
+
+### Single-Host Linux CTest Suite (`n1`, `c3-standard-4-lssd`)
+- **11/11 passed** (10/11 on first run; `chaos_linearizability` hit a 12 s startup timeout flake once and passed in `17.60 s` on immediate re-run): `cluster_topology` (0.01 s), `primary_backup` (0.47 s), `pb_cluster` (7.01 s), `reactor_repl` (0.01 s), `repl_transport_test` (0.05 s), `fuzz_smoke` (0.37 s), `towerd_repl` (1.74 s), `towerd_cluster` with `redis-py` (5.94 s), `graceful_handoff` (2.24 s), `ops_ctl` (1.87 s), and `chaos_linearizability` (17.60 s).
+
+### Live Four-Host C3 Titanium NVMe Measurements
+
+| Check | Measured Result |
+|---|---|
+| 1,000 durable `SET`s (stock `redis-py` `RedisCluster` from `n4`) | **p50 = 1.543 ms**, **p95 = 1.667 ms**, **p99 = 2.594 ms** (min `1.123 ms`, max `3.576 ms`) |
+| 2,000 leader-lease `GET`s (stock `redis-py` `RedisCluster` from `n4`) | **p50 = 0.243 ms**, **p95 = 0.285 ms**, **p99 = 0.304 ms** (min `0.120 ms`, max `0.353 ms`) |
+| Cross-host AdTech primitives (`INCRLIMIT`, `GETMETA`, `CAS`, `TOUCHTTL`) | **PASS** across all 3 NVMe hosts (`10.128.0.31`, `10.128.0.32`, `10.128.0.33`) |
+| 4th data-only node (`n4`, `--repl-node-id 4`) auto-join & `TWRLIVE1` bootstrap | Auto-joined mTLS mesh (`4/4 alive`); `towerctl cluster add-replica 0 4` → `OK`; automatic `TWRLIVE1` streamed **`376` keys** (`towerdb_repl_lsn=393` matching `n1`/`n2`) + `G0.JOIN_ISR` (`isr=[4,1,3,2]`); `towerctl cluster status` confirmed `4/4 alive`, `crc16_16384` |
+| Prometheus exporter (`tools/metrics_exporter.py --once`) | **PASS** across all 4 hosts (`towerdb_up=1` on `n1,n2,n4`, `0` on `n3`; `towerdb_cluster_state=1`; `towerdb_repl_lsn=393`; `towerdb_keys_total=1137` on `n1,n2`, `376` on `n4`) |
+| Graceful `SIGTERM` primary handoff & `libraft` teardown (`n2`) | Clean exit in **54 ms** with empty stderr (`consensus_close()` clean on `libraft 0.22`) |
+
+### Multi-Host Findings & Open Follow-Up
+- **Fixed during qualification (`ce3c6b3`):** `towerd`'s client RESP listener was hardcoded to `INADDR_LOOPBACK` (`127.0.0.1`), blocking remote hosts and clients on `:6380`. Added `--bind` and bound `--repl-host` in multi-host `--cluster-mode`.
+- **Fixed during qualification (`e3dfb1c`):** `ClusterCoordinator::run()` deadlocked `libraft` startup by blocking all 3 voters' worker threads in 1.2 s `forward_to_voter()` RPCs before a leader existed, starving `consensus_poll()`.
+- **Open follow-up (`consensus_poll()` dedicated thread):** Under 4-node `libraft` load (`topology_epoch` `82 → 124`), synchronous `forward_to_voter()` RPCs on the `consensus_poll()` thread still caused periodic `TRYAGAIN Group 0 leader election in progress`, and `n3` exited silently (empty stderr). Consequently, `towerctl cluster rebalance 0 4` (`-MOVED` to `n4`) and `SIGKILL` autonomous failover + restart auto-catchup on `n3` were blocked/skipped before spend-cap teardown (~21 m total VM runtime). Moving `consensus_poll()` onto a dedicated thread off the blocking RPC thread is the tracked follow-up.
+- **GCP teardown audit (`project=towerdb-517911`):** Deleted `towerdb-m20-n1..n4` and `towerdb-m20-compact`; `gcloud compute instances list`, `disks list`, and `resource-policies list` all returned `Listed 0 items.`.
+
+## 8. Linux Raft Cluster & Security Verification
 
 Built and verified on Ubuntu 24.04 (`GCC 13.3`, `-DTOWER_SPDK=ON -DTOWER_RAFT=ON -DTOWER_ARCHIVE_TESTS=OFF`):
 - `engine_tests`, `async_mget_tests`, `read_path_tests`, `reactor_tests`, `crash_tests`, `ring_churn`, `cluster_topology_tests` — all passed.
