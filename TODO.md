@@ -1,8 +1,8 @@
 # TowerDB engineering tasks
 
-See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **M9–M17 consolidation, qualification & clustering**) and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
+See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **M9–M19 consolidation, qualification & clustering**) and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
 
-## Consolidation, qualification & clustering milestones (M9–M17)
+## Consolidation, qualification & clustering milestones (M9–M19)
 
 ### M9 — Core engine integrity & anomaly closure
 - [x] Reject checksum-valid deletion records, changed expiry flags and changed size classes at live index positions (`src/engine.cpp`: `decode_indexed`, `Engine::load`, `Engine::inspect_get`, `Engine::reclaim`, `Engine::visit_committed`). Covered GET, MGET (sync + async, whole-page + sector), two-bank checkpoint copying and ring cleanup before publication, including packed records and cold reopen (`tests/engine.cpp`, `tests/async_mget.cpp`).
@@ -55,6 +55,12 @@ See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **
 ### M17–M18 — Embedded Zero-Hop `BasicReactor` Replication & Networked `towerd` Transport
 - [x] Embedded `PartitionReplica` + `QuorumTracker` directly into `BasicReactor` (`src/reactor_repl.hpp`, `src/reactor.hpp`, `src/primary_backup.hpp`: `ReactorOptions::repl`, `record_staged_batch()`, `note_local_durable()`, `on_repl_ack` epoch fencing, same-epoch ISR-shrink flush, fast-path `has_default_ttl()` preservation), paired with `tests/reactor_repl.cpp` (`reactor_repl`) and opt-in `towerd --repl-*` / `TOWER.REPL.*` controls ([docs/replication.md](docs/replication.md#7-embedded-zero-hop-reactor-replication-m17-srcreactor_replhpp)). Verified under `-Wall -Wextra -Wpedantic -fsanitize=address,undefined` across `engine_tests`, `async_mget_tests`, `primary_backup_tests`, `adtech_primitives`, `reactor_tests`, and `reactor_repl_tests`.
 - [x] Added `TWRACK1` wire codec (`src/primary_backup.hpp`), non-blocking TCP / TLS 1.3 mTLS `ReplTransport` (`src/repl_transport.hpp`), `--repl-listen` / `--repl-peers` / `TOWER.REPL.CATCHUP` wiring in `towerd` (`src/server_config.hpp`, `src/server.cpp`, `src/server_info.hpp`), and end-to-end `tests/towerd_repl.py` (`towerd_repl`). Verified under Release and ASan+UBSan on macOS (plain TCP) and Linux GCC 13 + OpenSSL TLS 1.3 mTLS (`3-node` + `2-node --shards 2` + `TOWER.REPL.CATCHUP` delta replay + failover promotion).
+
+### M19 — Unified Group 0 in `towerd`, Autonomous Failover, $N$-Node Scaling, Redis Cluster Compatibility & Chaos Qualification
+- [x] Embedded `ClusterCoordinator` (`src/cluster_coord.hpp`) directly into `towerd --cluster-mode` (`--g0-voters`, `--g0-voter-id`, `--g0-raft-peers`, `--g0-dir`, `--g0-partitions`, `--g0-rf`, `--slot-scheme`, `--auto-failover`/`--no-auto-failover`, `--g0-heartbeat-ms`, `--g0-timeout-ms`, `--g0-lease-ms`), supporting both 3-voter `libraft` Group 0 (`-DTOWER_RAFT=ON`) and embedded single-coordinator mode over the identical `Group0State` + `G0.*` RESP protocol.
+- [x] Implemented decoupled Group 0 voters vs arbitrary $N$ data-only nodes (`--repl-node-id 4..N`), runtime `G0.ADD_REPLICA` / `G0.REMOVE_REPLICA` / `G0.JOIN_ISR` (`src/group0.hpp`), dynamic `ReplTransport::add_peer()` / `remove_peer()` mesh sync and `TWRLIVE1` live-record streaming (`live_begin`/`live_chunk`/`live_end` in `src/repl_transport.hpp`), crash-safe double-buffered A/B `WatermarkFile` (`src/repl_watermark.hpp`) auto-catchup on restart, and autonomous self-healing failover (`G0.SWEEP_DEAD` + lease expiry + automatic `G0.FAILOVER`).
+- [x] Implemented stock Redis Cluster client compatibility in `towerd --cluster-mode`: `CLUSTER SLOTS`, `CLUSTER NODES`, `CLUSTER INFO`, `CLUSTER KEYSLOT`, `CLUSTER MYID`, `READONLY` / `READWRITE` replica reads, `-MOVED` / `-TRYAGAIN` / `-CROSSSLOT` routing, and `INFO` `# Cluster` telemetry; verified in `tests/cluster_topology.cpp`, `tests/repl_transport_test.cpp`, and `tests/towerd_cluster.py` under Release and ASan+UBSan.
+- [x] Built Jepsen-style chaos & linearizability qualification harness (`tools/chaos_qual.py`, `tests/chaos_linearizability.py`, CTest `chaos_linearizability`) with userspace TCP fault injection (`ChaosProxy`) covering asymmetric partitions + `LeaderLease` fencing, `SIGKILL` storms during `G0.REBALANCE` + `WatermarkFile` auto-catchup, packet jitter / TCP resets, and Wing & Gong linearizability verification of `durable` `SET`/`GET`/`CAS`/`INCRLIMIT`.
 
 ## Detailed experiment backlog (M0–M8 carryover)
 

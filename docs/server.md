@@ -567,6 +567,68 @@ With `--overlap-reads`, INFO reports `overlap_reads:1`. The counters accumulate 
 | `reactor_gets_completed_during_data` | Subset of GET replies prepared during a commit while the reactor was still waiting for a data extent to complete. |
 | `reactor_gets_completed_during_commit` | GET replies prepared for a connected client before the reactor observed the final commit completion. Socket delivery can happen later. |
 
+## Cluster mode (`--cluster-mode`)
+
+`towerd` can run as a clustered node with an embedded Group 0 control plane ([src/cluster_coord.hpp](../src/cluster_coord.hpp)) and stock Redis Cluster client compatibility ([replication.md](replication.md#8-unified-group-0-control-plane-autonomous-failover-n-node-scaling--chaos-qualification-in-towerd-m19)).
+
+### Cluster CLI flags
+
+`--cluster-mode` requires `--reactor`, `--ring`, `--repl-node-id ID`, `--repl-listen IP:PORT`, and at least one of `--g0-voters` or `--g0-voter-id`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--cluster-mode` | off | Enable embedded Group 0 coordination, autonomous failover, and Redis Cluster routing. Defaults `--repl-role` to `backup` and `--repl-lease-ms` to `--g0-lease-ms` unless explicitly set. |
+| `--repl-node-id ID` | `0` (off) | Positive unique node ID (`1..N`). Nodes `4..N` without `--g0-voter-id` join as data-only nodes. |
+| `--repl-listen IP:PORT` | — | Inter-node TCP / TLS 1.3 mTLS replication listener (`ReplTransport`). |
+| `--repl-host IP` | `127.0.0.1` | Advertised host address registered in Group 0 (`G0.REGISTER`). |
+| `--g0-voters ID=IP:PORT,...` | — | Client-port endpoints of Group 0 voter nodes (required on data-only nodes and multi-node clusters). |
+| `--g0-voter-id ID` | `0` | Assigns this node a Group 0 voter role (`0` = data-only node). |
+| `--g0-raft-peers ID=IP:PORT,...` | — | 3-voter `libraft` peer addresses (`ID` in `1..3`) when built with `-DTOWER_RAFT=ON`. When omitted, the lowest-ID voter runs an embedded single-coordinator Group 0 using the same `Group0State` + `G0.*` protocol. |
+| `--g0-dir PATH` | `/tmp/towerd-g0-<id>` | Persistent directory for `libraft` Group 0 state. |
+| `--g0-partitions N` | `--shards` | Partition count initialized via `G0.INIT_PARTITIONS` (`1..64`, cannot exceed `--shards`). |
+| `--g0-rf N` | `3` | Replication factor (`1..64`); auto-initializes partitions once `N` alive nodes register. |
+| `--slot-scheme crc16\|hash65536` | `crc16` | Hash slot scheme (`crc16` / `crc16_16384` for standard 16,384 Redis Cluster CRC16 slots with `{hash_tag}`, or `hash65536`). |
+| `--auto-failover` / `--no-auto-failover` | enabled | Enable or disable autonomous `G0.SWEEP_DEAD` + lease-fenced `G0.FAILOVER` on the Group 0 leader. |
+| `--g0-heartbeat-ms MS` | `100` | Node heartbeat interval (`1..60000` ms). |
+| `--g0-timeout-ms MS` | `600` | Heartbeat silence threshold before `G0.SWEEP_DEAD` marks a node dead (`1..300000` ms). |
+| `--g0-lease-ms MS` | `500` | Primary `LeaderLease` duration (`50..30000` ms). |
+
+### Redis Cluster commands & replica reads
+
+In `--cluster-mode`, `towerd` serves standard Redis Cluster discovery and routing commands:
+
+- **`CLUSTER SLOTS`:** Returns the RESP2 slot-range array mapping `[start_slot, end_slot, [primary_host, primary_port, primary_id], [replica_host, replica_port, replica_id], ...]`.
+- **`CLUSTER NODES`:** Returns the standard newline-delimited `CLUSTER NODES` bulk string with deterministic 40-hex-character node IDs, `host:client_port@repl_port`, flags (`myself`, `master`/`slave`, `fail`), master ID (`-` for primaries), last heartbeat timestamp, `topology_epoch`, link state (`connected`/`disconnected`), and owned slot ranges.
+- **`CLUSTER INFO`:** Returns `cluster_state:ok|fail`, `cluster_slots_assigned`, `cluster_slots_ok`, `cluster_slots_pfail`, `cluster_slots_fail`, `cluster_known_nodes`, `cluster_size`, `cluster_current_epoch`, and `cluster_my_epoch`.
+- **`CLUSTER KEYSLOT <key>`:** Returns the integer hash slot of `<key>` under the active `--slot-scheme` (honoring `{hash_tag}` in `crc16` mode).
+- **`CLUSTER MYID`:** Returns this node's 40-hex-character cluster ID.
+- **`READONLY` / `READWRITE`:** Per-connection toggle (`+OK`). After `READONLY`, read-only keyed commands (`GET`, `MGET`, `GETMETA`, `EXISTS`, `TTL`, `PTTL`) directed at a node that holds a replica of the key's partition are served locally instead of redirecting; writes still redirect to the primary. `READWRITE` restores strict primary routing.
+
+### `-MOVED`, `-TRYAGAIN` & `-CROSSSLOT` routing
+
+- Keyed commands compute `slot = slot_of(key, slot_scheme)` and look up `partition_of_slot(slot)` in the latest `Group0State` snapshot.
+- Multi-key commands (`MGET`, `MSET`, `MSETNX`, `DEL`, `UNLINK`, `TOWER.MGETPTTL`) whose keys hash to different slots return `-CROSSSLOT Keys in request don't hash to the same slot` (use matching `{hash_tag}` braces to co-locate keys).
+- When this node is not the partition's primary (and the request is not an eligible `READONLY` replica read):
+  - If the partition's primary is alive in Group 0, `towerd` returns **`-MOVED <slot> <primary_host>:<primary_port>`**.
+  - If topology is not yet initialized or the partition's primary is dead/failing over, `towerd` returns **`-TRYAGAIN Partition temporarily unavailable`**.
+
+### `INFO` `# Cluster` fields
+
+When `--cluster-mode` is active, `INFO` appends a `# Cluster` section:
+
+| Field | Meaning |
+|---|---|
+| `cluster_enabled` | Always `1` when `--cluster-mode` is enabled. |
+| `cluster_node_id` | This node's `--repl-node-id`. |
+| `cluster_g0_voter` | This node's `--g0-voter-id` (`0` for data-only nodes). |
+| `cluster_g0_leader` | `1` if this node is currently the Group 0 leader, `0` otherwise. |
+| `cluster_g0_raft` | `1` when backed by multi-voter `libraft` (`--g0-raft-peers`), `0` in embedded single-coordinator mode. |
+| `cluster_auto_failover` | `1` if autonomous failover is enabled, `0` if disabled (`--no-auto-failover`). |
+| `cluster_topology_epoch` | Current monotonic Group 0 `topology_epoch`. |
+| `cluster_known_nodes` | Number of nodes registered in `Group0State`. |
+| `cluster_partitions` | Number of initialized partitions in `Group0State`. |
+| `cluster_slot_scheme` | Active slot scheme (`crc16_16384` or `hash65536`). |
+
 ## Testing
 
 The [continuous pipeline test](window-pipeline.md) lets the client send up to 16 commands on each connection before earlier replies arrive. This setting belongs to the load generator. The server still executes one command per connection at a time, including writes dispatched to different owners.
