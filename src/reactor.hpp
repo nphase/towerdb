@@ -546,8 +546,11 @@ template <class Clock> class BasicReactor {
                 } else {
                     if (auto* target = w.target)
                         target->awaiting_reply = true;
+                    std::vector<std::string> mut_keys{w.args[1]};
+                    repl_state_->track_pending_keys(mut_keys);
                     repl_state_->pending_replies.push_back(
-                        {w.target, batch.epoch, batch.lsn, batch.tier, "+OK\r\n"});
+                        {w.target, batch.epoch, batch.lsn, batch.tier, "+OK\r\n",
+                         std::move(mut_keys)});
                     send_repl_frame(batch.partition_id, encoded);
                     flush_repl_replies();
                 }
@@ -1790,6 +1793,7 @@ template <class Clock> class BasicReactor {
         auto& q = repl_state_->pending_replies;
         for (auto it = q.begin(); it != q.end();) {
             if (repl_state_->quorum.is_committed(it->epoch, it->lsn, it->tier)) {
+                repl_state_->untrack_pending_keys(it->keys);
                 if (it->target) {
                     it->target->awaiting_reply = false;
                     it->target->append(std::move(it->reply));
@@ -1806,6 +1810,7 @@ template <class Clock> class BasicReactor {
     void fail_repl_replies(View err) {
         if (!repl_state_)
             return;
+        repl_state_->inflight_key_refs.clear();
         while (!repl_state_->pending_replies.empty()) {
             auto p = std::move(repl_state_->pending_replies.front());
             repl_state_->pending_replies.pop_front();
@@ -2271,7 +2276,7 @@ template <class Clock> class BasicReactor {
         if (!get && target.request)
             turns.leave(target.request->wait, target.request->issued);
 #endif
-        if (reader && get && !(repl_state_ && !repl_state_->pending_replies.empty())) {
+        if (reader && get && !(repl_state_ && repl_state_->has_inflight_key(args[1]))) {
             if (repl_state_ && (repl_state_->replica.role() != repl::ReplicaRole::primary ||
                                 !repl_state_->replica.lease_active(clock.wall_ms()))) {
                 ++repl_state_->lease_read_rejects;
@@ -2582,13 +2587,19 @@ template <class Clock> class BasicReactor {
                     send_repl_frame(batch.partition_id, encoded);
                 } else {
                     target.awaiting_reply = true;
+                    std::vector<std::string> mut_keys;
+                    mut_keys.reserve(batch.mutations.size());
+                    for (const auto& m : batch.mutations)
+                        mut_keys.push_back(m.key);
+                    repl_state_->track_pending_keys(mut_keys);
                     repl_state_->pending_replies.push_back(
-                        {&target, batch.epoch, batch.lsn, batch.tier, std::move(reply)});
+                        {&target, batch.epoch, batch.lsn, batch.tier, std::move(reply),
+                         std::move(mut_keys)});
                     for (size_t i = 0; i < group_members; ++i) {
                         if (auto* f = group_followers[i]) {
                             f->awaiting_reply = true;
                             repl_state_->pending_replies.push_back(
-                                {f, batch.epoch, batch.lsn, batch.tier, "+OK\r\n"});
+                                {f, batch.epoch, batch.lsn, batch.tier, "+OK\r\n", {}});
                         }
                     }
                     send_repl_frame(batch.partition_id, encoded);
@@ -2626,17 +2637,21 @@ template <class Clock> class BasicReactor {
         }
         if (profile && !get)
             timing.command.add(clock.now() - started);
-        // Fence reads and no-op writes (e.g. GET, GETMETA, CAS :0, INCRLIMIT :0)
-        // behind any in-flight uncommitted replicated write so clients never observe
-        // dirty state that could vanish if this primary steps down or crashes.
-        if (repl_state_ && !repl_state_->pending_replies.empty() &&
-            (get || (!args.empty() && !repl::is_repl_bypass_command(upper(args[0]))))) {
-            const auto& barrier = repl_state_->pending_replies.back();
-            target.awaiting_reply = true;
-            repl_state_->pending_replies.push_back(
-                {&target, barrier.epoch, barrier.lsn, barrier.tier, std::move(reply)});
-            flush_repl_replies();
-            return;
+        // Key-scoped read fencing: only fence reads and no-op writes (e.g. GET,
+        // GETMETA, CAS :0, INCRLIMIT :0) when one of their referenced keys has an
+        // in-flight uncommitted replicated write, so unrelated reads execute at
+        // full speed without stalling behind concurrent writes.
+        if (repl_state_ && !repl_state_->inflight_key_refs.empty() && !args.empty()) {
+            const std::string op = upper(args[0]);
+            if (get || !repl::is_repl_bypass_command(op)) {
+                if (const auto* barrier = repl_state_->find_key_barrier(args, op)) {
+                    target.awaiting_reply = true;
+                    repl_state_->pending_replies.push_back(
+                        {&target, barrier->epoch, barrier->lsn, barrier->tier, std::move(reply), {}});
+                    flush_repl_replies();
+                    return;
+                }
+            }
         }
         target.append(std::move(reply));
         if (target.request)

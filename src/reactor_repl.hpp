@@ -12,6 +12,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -57,6 +58,7 @@ struct ReactorReplState {
         uint64_t lsn = 0;
         ReplTier tier = ReplTier::durable;
         std::string reply;
+        std::vector<std::string> keys;
     };
 
     PartitionReplica replica;
@@ -64,6 +66,67 @@ struct ReactorReplState {
     ReplSendFn on_send;
     const NamespaceTable* namespaces = nullptr;
     std::deque<PendingReplReply> pending_replies;
+    std::unordered_map<std::string, uint32_t> inflight_key_refs;
+
+    void track_pending_keys(const std::vector<std::string>& keys) {
+        for (const auto& k : keys)
+            ++inflight_key_refs[k];
+    }
+
+    void untrack_pending_keys(const std::vector<std::string>& keys) {
+        for (const auto& k : keys) {
+            auto it = inflight_key_refs.find(k);
+            if (it != inflight_key_refs.end()) {
+                if (it->second <= 1)
+                    inflight_key_refs.erase(it);
+                else
+                    --it->second;
+            }
+        }
+    }
+
+    bool has_inflight_key(View key) const {
+        if (inflight_key_refs.empty())
+            return false;
+        return inflight_key_refs.find(std::string(key)) != inflight_key_refs.end();
+    }
+
+    // Returns the latest uncommitted write entry touching any key referenced by
+    // `args`, or nullptr if all referenced keys are already quorum-committed.
+    const PendingReplReply* find_key_barrier(const Args& args, View op) const {
+        if (inflight_key_refs.empty() || args.size() < 2)
+            return nullptr;
+        const size_t stride = multi_key_stride(op);
+        const auto key_is_inflight = [&](const std::string& k) {
+            return inflight_key_refs.find(k) != inflight_key_refs.end();
+        };
+        bool hit = false;
+        if (stride > 0) {
+            for (size_t i = 1; i < args.size(); i += stride) {
+                if (key_is_inflight(args[i])) {
+                    hit = true;
+                    break;
+                }
+            }
+        } else if (key_is_inflight(args[1])) {
+            hit = true;
+        }
+        if (!hit)
+            return nullptr;
+        for (auto it = pending_replies.rbegin(); it != pending_replies.rend(); ++it) {
+            if (it->keys.empty())
+                continue;
+            if (stride > 0) {
+                for (size_t i = 1; i < args.size(); i += stride) {
+                    if (std::find(it->keys.begin(), it->keys.end(), args[i]) != it->keys.end())
+                        return &(*it);
+                }
+            } else if (std::find(it->keys.begin(), it->keys.end(), args[1]) != it->keys.end()) {
+                return &(*it);
+            }
+        }
+        return pending_replies.empty() ? nullptr : &pending_replies.back();
+    }
 
     // Monotonic telemetry counters owned exclusively by the reactor thread.
     uint64_t batches_sent = 0;
