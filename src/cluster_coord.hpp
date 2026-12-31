@@ -284,9 +284,23 @@ class ClusterCoordinator {
     std::jthread worker_;
 
 #ifdef TOWER_RAFT
+    struct PendingRaftCmd {
+        std::string payload;
+        std::optional<std::promise<std::string>> promise;
+        int wake_fd = -1;
+    };
+
     ConsensusGroup* raft_ = nullptr;
     std::array<std::string, 1024> raft_replies_;
     size_t raft_reply_cursor_ = 0;
+    std::atomic<bool> is_raft_leader_{false};
+    std::atomic<int> raft_leader_id_{0};
+    std::atomic<bool> raft_stop_{false};
+    std::mutex raft_mu_;
+    std::condition_variable raft_cv_;
+    std::deque<PendingRaftCmd> raft_queue_;
+    bool raft_closed_ = false;
+    std::thread raft_thread_;
 
     struct RaftClientCtx {
         std::promise<std::string> promise;
@@ -357,13 +371,118 @@ class ClusterCoordinator {
 
     static void on_raft_internal_done(void* /*ctx*/, int /*status*/, const void* /*result*/) {}
 
+    void enqueue_raft_client(std::string payload, std::promise<std::string> prom, int wake_fd) {
+        bool closed = false;
+        {
+            std::lock_guard lock(raft_mu_);
+            if (raft_closed_) {
+                closed = true;
+            } else {
+                raft_queue_.push_back(
+                    PendingRaftCmd{std::move(payload), std::move(prom), wake_fd});
+            }
+        }
+        if (closed) {
+            prom.set_value("-TRYAGAIN shutting down\r\n");
+            detail::wake_fd_signal(wake_fd);
+            return;
+        }
+        raft_cv_.notify_one();
+    }
+
+    std::future<std::string> submit_raft_command(const Args& args, uint64_t now_ms, int wake_fd) {
+        std::promise<std::string> prom;
+        auto fut = prom.get_future();
+        const std::string frame = detail::encode_resp_array(args);
+        std::string payload = encode_raft_payload(now_ms, frame);
+        enqueue_raft_client(std::move(payload), std::move(prom), wake_fd);
+        return fut;
+    }
+
     void submit_raft_internal(const Args& args, uint64_t now_ms) {
-        if (!raft_ || !consensus_is_leader(raft_))
+        if (!is_raft_leader_.load(std::memory_order_acquire))
             return;
         const std::string frame = detail::encode_resp_array(args);
-        const std::string payload = encode_raft_payload(now_ms, frame);
-        (void)consensus_submit(raft_, payload.data(), payload.size(), nullptr,
-                               on_raft_internal_done);
+        std::string payload = encode_raft_payload(now_ms, frame);
+        {
+            std::lock_guard lock(raft_mu_);
+            if (raft_closed_)
+                return;
+            raft_queue_.push_back(PendingRaftCmd{std::move(payload), std::nullopt, -1});
+        }
+        raft_cv_.notify_one();
+    }
+
+    void run_raft(std::string dir, std::array<std::string, 3> addr_strs,
+                  std::promise<bool> open_prom) {
+        const char* addrs[3] = {addr_strs[0].c_str(), addr_strs[1].c_str(), addr_strs[2].c_str()};
+        raft_ = consensus_open(cfg_.g0_voter_id, addrs, nullptr, dir.c_str(), this,
+                               raft_apply_cb, raft_save_cb, raft_load_cb);
+        if (!raft_) {
+            open_prom.set_value(false);
+            return;
+        }
+        is_raft_leader_.store(consensus_is_leader(raft_) != 0, std::memory_order_release);
+        raft_leader_id_.store(consensus_leader_id(raft_), std::memory_order_release);
+        open_prom.set_value(true);
+
+        while (!raft_stop_.load(std::memory_order_acquire)) {
+            consensus_poll();
+
+            const bool leader = consensus_is_leader(raft_) != 0;
+            is_raft_leader_.store(leader, std::memory_order_release);
+            raft_leader_id_.store(consensus_leader_id(raft_), std::memory_order_release);
+
+            std::deque<PendingRaftCmd> batch;
+            {
+                std::lock_guard lock(raft_mu_);
+                batch.swap(raft_queue_);
+            }
+            bool submitted = false;
+            for (auto& cmd : batch) {
+                if (cmd.promise.has_value()) {
+                    auto* ctx = new RaftClientCtx{std::move(*cmd.promise), cmd.wake_fd};
+                    if (consensus_submit(raft_, cmd.payload.data(), cmd.payload.size(), ctx,
+                                         on_raft_client_done) != 0) {
+                        ctx->promise.set_value("-TRYAGAIN Group 0 proposal rejected\r\n");
+                        detail::wake_fd_signal(ctx->wake_fd);
+                        delete ctx;
+                    } else {
+                        submitted = true;
+                    }
+                } else if (leader) {
+                    if (consensus_submit(raft_, cmd.payload.data(), cmd.payload.size(), nullptr,
+                                         on_raft_internal_done) == 0) {
+                        submitted = true;
+                    }
+                }
+            }
+            if (submitted)
+                consensus_poll();
+
+            std::unique_lock lock(raft_mu_);
+            raft_cv_.wait_for(lock, std::chrono::milliseconds(1), [&] {
+                return raft_stop_.load(std::memory_order_acquire) || !raft_queue_.empty();
+            });
+        }
+
+        std::deque<PendingRaftCmd> leftover;
+        {
+            std::lock_guard lock(raft_mu_);
+            raft_closed_ = true;
+            leftover.swap(raft_queue_);
+        }
+        for (auto& cmd : leftover) {
+            if (cmd.promise.has_value()) {
+                cmd.promise->set_value("-TRYAGAIN shutting down\r\n");
+                detail::wake_fd_signal(cmd.wake_fd);
+            }
+        }
+
+        is_raft_leader_.store(false, std::memory_order_release);
+        raft_leader_id_.store(0, std::memory_order_release);
+        consensus_close(raft_);
+        raft_ = nullptr;
     }
 #endif
 
@@ -523,14 +642,9 @@ class ClusterCoordinator {
                         detail::wake_fd_signal(item.wake_fd);
                     } else {
                         const std::string frame = detail::encode_resp_array(item.args);
-                        const std::string payload = encode_raft_payload(now, frame);
-                        auto* ctx = new RaftClientCtx{std::move(item.promise), item.wake_fd};
-                        if (consensus_submit(raft_, payload.data(), payload.size(), ctx,
-                                             on_raft_client_done) != 0) {
-                            ctx->promise.set_value("-TRYAGAIN Group 0 proposal rejected\r\n");
-                            detail::wake_fd_signal(ctx->wake_fd);
-                            delete ctx;
-                        }
+                        std::string payload = encode_raft_payload(now, frame);
+                        enqueue_raft_client(std::move(payload), std::move(item.promise),
+                                            item.wake_fd);
                     }
                     continue;
                 }
@@ -557,10 +671,6 @@ class ClusterCoordinator {
     void run(std::stop_token token) {
         auto last_tick = std::chrono::steady_clock::now() - std::chrono::milliseconds(100);
         while (!token.stop_requested()) {
-#ifdef TOWER_RAFT
-            if (use_raft_ && raft_)
-                consensus_poll();
-#endif
             process_queued_commands();
 
             const auto steady_now = std::chrono::steady_clock::now();
@@ -668,7 +778,7 @@ class ClusterCoordinator {
             }
 
             std::unique_lock lock(cmd_mu_);
-            cmd_cv_.wait_for(lock, std::chrono::milliseconds(use_raft_ ? 5 : 20),
+            cmd_cv_.wait_for(lock, std::chrono::milliseconds(20),
                              [&] { return token.stop_requested() || !cmd_queue_.empty(); });
         }
 
@@ -711,12 +821,18 @@ class ClusterCoordinator {
                 addr_strs[static_cast<size_t>(ep.node_id - 1)] =
                     ep.host + ":" + std::to_string(ep.port);
             }
-            const char* addrs[3] = {addr_strs[0].c_str(), addr_strs[1].c_str(),
-                                    addr_strs[2].c_str()};
-            raft_ = consensus_open(cfg_.g0_voter_id, addrs, nullptr, dir.c_str(), this,
-                                   raft_apply_cb, raft_save_cb, raft_load_cb);
-            if (!raft_)
+            std::promise<bool> open_prom;
+            auto open_fut = open_prom.get_future();
+            raft_thread_ = std::thread(
+                [this, dir = std::move(dir), addr_strs = std::move(addr_strs),
+                 open_prom = std::move(open_prom)]() mutable {
+                    run_raft(std::move(dir), std::move(addr_strs), std::move(open_prom));
+                });
+            if (!open_fut.get()) {
+                if (raft_thread_.joinable())
+                    raft_thread_.join();
                 throw std::runtime_error("failed to open libraft Group 0 consensus");
+            }
         }
 #endif
         if (!use_raft_) {
@@ -794,9 +910,13 @@ class ClusterCoordinator {
             worker_.join();
         }
 #ifdef TOWER_RAFT
-        if (raft_) {
-            consensus_close(raft_);
-            raft_ = nullptr;
+        if (raft_thread_.joinable()) {
+            {
+                std::lock_guard lock(raft_mu_);
+                raft_stop_.store(true, std::memory_order_release);
+            }
+            raft_cv_.notify_one();
+            raft_thread_.join();
         }
 #endif
     }
@@ -804,7 +924,7 @@ class ClusterCoordinator {
     bool is_leader() const noexcept {
 #ifdef TOWER_RAFT
         if (use_raft_)
-            return raft_ && consensus_is_leader(raft_) != 0;
+            return is_raft_leader_.load(std::memory_order_acquire);
 #endif
         return embedded_leader_;
     }
@@ -812,7 +932,7 @@ class ClusterCoordinator {
     int leader_id() const noexcept {
 #ifdef TOWER_RAFT
         if (use_raft_)
-            return raft_ ? consensus_leader_id(raft_) : 0;
+            return raft_leader_id_.load(std::memory_order_acquire);
 #endif
         return designated_voter_id_;
     }
@@ -839,6 +959,16 @@ class ClusterCoordinator {
             std::lock_guard lock(state_mu_);
             return apply_local_locked(args, monotonic_wall_ms());
         }
+#ifdef TOWER_RAFT
+        if (use_raft_ && is_leader()) {
+            const std::string op = args.empty() ? "" : upper(args[0]);
+            if (is_g0_readonly_op(op)) {
+                std::lock_guard lock(state_mu_);
+                return apply_local_locked(args, monotonic_wall_ms());
+            }
+            return submit_raft_command(args, monotonic_wall_ms(), wake_fd);
+        }
+#endif
         std::promise<std::string> prom;
         auto fut = prom.get_future();
         {
