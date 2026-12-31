@@ -277,6 +277,7 @@ class ClusterCoordinator {
     bool embedded_leader_ = false;
     bool use_raft_ = false;
     bool registered_ = false;
+    std::atomic<bool> draining_{false};
     uint64_t last_heartbeat_ms_ = 0;
     uint64_t last_sweep_ms_ = 0;
     std::map<uint32_t, uint64_t> last_lease_renew_ms_;
@@ -623,19 +624,21 @@ class ClusterCoordinator {
                 // 5. Dynamically connect ReplTransport peers for all nodes in Group0State.
                 sync_transport_peers(*cur);
 
-                // 6. Renew leases for local primaries.
-                const uint64_t renew_interval = std::max<uint64_t>(40, cfg_.lease_ms / 3);
-                for (const auto& p : cur->partitions) {
-                    if (p.primary_node == cfg_.node_id) {
-                        auto& last_r = last_lease_renew_ms_[p.partition_id];
-                        if (last_r == 0 || now - last_r >= renew_interval) {
-                            (void)execute_internal({"G0.RENEW_LEASE",
-                                                    std::to_string(p.partition_id),
-                                                    std::to_string(cfg_.node_id),
-                                                    std::to_string(p.epoch),
-                                                    std::to_string(cfg_.lease_ms)},
-                                                   now);
-                            last_r = now;
+                // 6. Renew leases for local primaries (skip while draining leadership).
+                if (!draining_.load(std::memory_order_relaxed)) {
+                    const uint64_t renew_interval = std::max<uint64_t>(40, cfg_.lease_ms / 3);
+                    for (const auto& p : cur->partitions) {
+                        if (p.primary_node == cfg_.node_id) {
+                            auto& last_r = last_lease_renew_ms_[p.partition_id];
+                            if (last_r == 0 || now - last_r >= renew_interval) {
+                                (void)execute_internal({"G0.RENEW_LEASE",
+                                                        std::to_string(p.partition_id),
+                                                        std::to_string(cfg_.node_id),
+                                                        std::to_string(p.epoch),
+                                                        std::to_string(cfg_.lease_ms)},
+                                                       now);
+                                last_r = now;
+                            }
                         }
                     }
                 }
@@ -722,12 +725,74 @@ class ClusterCoordinator {
             worker_ = std::jthread([this](std::stop_token token) { run(token); });
     }
 
+    void drain_primary_roles(uint64_t timeout_ms = 800) {
+        draining_.store(true, std::memory_order_relaxed);
+        auto snap = snapshot();
+        if (!snap || snap->partitions.empty())
+            return;
+
+        std::vector<uint32_t> drained_pids;
+        std::vector<std::future<std::string>> futures;
+        for (const auto& p : snap->partitions) {
+            if (p.primary_node != cfg_.node_id)
+                continue;
+            const int target = snap->pick_failover_target(p.partition_id);
+            if (target <= 0)
+                continue;
+            uint32_t target_core = 0;
+            if (auto nit = snap->nodes.find(target);
+                nit != snap->nodes.end() && nit->second.owner_cores > 0) {
+                target_core = p.partition_id % nit->second.owner_cores;
+            }
+            drained_pids.push_back(p.partition_id);
+            auto res = submit_command(
+                {"G0.REBALANCE", std::to_string(p.partition_id), std::to_string(target),
+                 std::to_string(target_core)},
+                -1);
+            if (auto* fut = std::get_if<std::future<std::string>>(&res))
+                futures.push_back(std::move(*fut));
+        }
+
+        if (drained_pids.empty())
+            return;
+
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        for (;;) {
+            auto cur = snapshot();
+            bool still_primary = false;
+            if (cur) {
+                for (uint32_t pid : drained_pids) {
+                    if (pid < cur->partitions.size() &&
+                        cur->partitions[pid].primary_node == cfg_.node_id) {
+                        still_primary = true;
+                        break;
+                    }
+                }
+            }
+            if (!still_primary)
+                break;
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                break;
+            const auto rem =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+            std::this_thread::sleep_for(std::min(std::chrono::milliseconds(20), rem));
+        }
+    }
+
     void stop() {
         if (worker_.joinable()) {
             worker_.request_stop();
             cmd_cv_.notify_all();
             worker_.join();
         }
+#ifdef TOWER_RAFT
+        if (raft_) {
+            consensus_close(raft_);
+            raft_ = nullptr;
+        }
+#endif
     }
 
     bool is_leader() const noexcept {

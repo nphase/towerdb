@@ -22,6 +22,7 @@ struct ConsensusGroup {
     apply_fn apply_cb;
     save_fn save_cb;
     load_fn load_cb;
+    int closed;
 };
 
 static struct ConsensusGroup* group_from_transport(struct raft_uv_transport* t) {
@@ -132,6 +133,27 @@ ConsensusGroup* consensus_open(int id, const char* const addrs[3],
     raft_set_snapshot_trailing(&g->node, 16);
     check_group(g, raft_start(&g->node));
     return g;
+}
+
+static void on_raft_closed(struct raft* r) {
+    struct ConsensusGroup* g =
+        (struct ConsensusGroup*)((char*)r - offsetof(struct ConsensusGroup, node));
+    g->closed = 1;
+}
+
+void consensus_close(ConsensusGroup* g) {
+    if (!g)
+        return;
+    uv_loop_t* loop = uv_default_loop();
+    g->closed = 0;
+    raft_close(&g->node, on_raft_closed);
+    while (!g->closed) {
+        if (uv_run(loop, UV_RUN_ONCE) == 0 && !g->closed)
+            break;
+    }
+    raft_uv_close(&g->io);
+    raft_uv_tcp_close(&g->transport);
+    free(g);
 }
 
 int consensus_is_leader(const ConsensusGroup* g) {

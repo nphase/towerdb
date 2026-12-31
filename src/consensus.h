@@ -17,6 +17,7 @@ ConsensusGroup* consensus_open(int id, const char* const addrs[3],
                                const char* const transport_addrs[3],
                                const char* dir, void* context,
                                apply_fn apply, save_fn save, load_fn load);
+void consensus_close(ConsensusGroup* g);
 int consensus_is_leader(const ConsensusGroup* g);
 int consensus_leader_id(const ConsensusGroup* g);
 uint64_t consensus_term(const ConsensusGroup* g);

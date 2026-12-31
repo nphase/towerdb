@@ -2050,6 +2050,8 @@ struct Server {
                 reactor->timing.active.add((before_poll - started) +
                                            (steady_clock::now() - after_poll));
         }
+        if (cfg.cluster_mode && cluster_coord && !owner)
+            cluster_coord->drain_primary_roles(800);
         if (group && cluster_coord && !owner)
             cluster_coord->stop();
         if (group && repl_transport && !owner)
