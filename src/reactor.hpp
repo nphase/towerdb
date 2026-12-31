@@ -1765,6 +1765,7 @@ template <class Clock> class BasicReactor {
         return {db.size(), db.logical_bytes};
     }
     std::unique_ptr<repl::ReactorReplState> repl_state_;
+    bool batch_turn_durable_ = false;
 
     bool repl_fence_ok(uint64_t wall_ms, bool is_read) {
         if (repl_state_->replica.role() == repl::ReplicaRole::primary &&
@@ -1811,6 +1812,14 @@ template <class Clock> class BasicReactor {
         if (!repl_state_)
             return;
         repl_state_->inflight_key_refs.clear();
+        repl_state_->turn_durable_mutations.clear();
+        for (auto& w : repl_state_->turn_durable_waiters) {
+            if (w.target) {
+                w.target->awaiting_reply = false;
+                w.target->append(std::string(err));
+            }
+        }
+        repl_state_->turn_durable_waiters.clear();
         while (!repl_state_->pending_replies.empty()) {
             auto p = std::move(repl_state_->pending_replies.front());
             repl_state_->pending_replies.pop_front();
@@ -1850,16 +1859,55 @@ template <class Clock> class BasicReactor {
     repl::ReactorReplStats repl_stats() const noexcept {
         return repl_state_ ? repl_state_->stats() : repl::ReactorReplStats{};
     }
+    void enable_turn_durable_batch(bool on) noexcept { batch_turn_durable_ = on; }
+
+    void flush_turn_durable() {
+        if (!repl_state_ || repl_state_->turn_durable_mutations.empty())
+            return;
+        db.commit();
+        auto muts = std::move(repl_state_->turn_durable_mutations);
+        repl_state_->turn_durable_mutations.clear();
+        auto waiters = std::move(repl_state_->turn_durable_waiters);
+        repl_state_->turn_durable_waiters.clear();
+        const uint64_t wall = repl_state_->turn_durable_wall_ms
+                                  ? repl_state_->turn_durable_wall_ms
+                                  : clock.wall_ms();
+        auto [batch, encoded] = repl_state_->replica.record_staged_batch(
+            std::move(muts), repl::ReplTier::durable, wall, true);
+        repl_state_->quorum.record_primary(batch.epoch, batch.lsn, batch.tier, true);
+        if (repl_state_->quorum.is_committed(batch.epoch, batch.lsn, batch.tier)) {
+            for (auto& w : waiters) {
+                repl_state_->untrack_pending_keys(w.keys);
+                if (w.target) {
+                    w.target->awaiting_reply = false;
+                    w.target->append(std::move(w.reply));
+                    if (w.target->request)
+                        w.target->request->ready = clock.now();
+                }
+            }
+            send_repl_frame(batch.partition_id, encoded);
+        } else {
+            for (auto& w : waiters) {
+                repl_state_->pending_replies.push_back(
+                    {w.target, batch.epoch, batch.lsn, batch.tier, std::move(w.reply),
+                     std::move(w.keys)});
+            }
+            send_repl_frame(batch.partition_id, encoded);
+            flush_repl_replies();
+        }
+    }
+
     // Zero-hop backup apply on the owning reactor thread.
-    repl::ApplyResult apply_repl_batch(View encoded_frame) {
+    repl::ApplyResult apply_repl_batch(View encoded_frame, bool defer_commit = false) {
         if (!repl_state_)
             return {repl::ApplyStatus::role_violation, std::nullopt, "replication not enabled"};
+        flush_turn_durable();
         drain();
         while (copy_pending)
             progress();
         const auto prev_role = repl_state_->replica.role();
         const auto prev_epoch = repl_state_->replica.current_epoch();
-        auto res = repl_state_->replica.apply_backup(encoded_frame, clock.wall_ms());
+        auto res = repl_state_->replica.apply_batch(encoded_frame, clock.wall_ms(), defer_commit);
         if (res.ok())
             ++repl_state_->batches_applied;
         else if (res.status == repl::ApplyStatus::stale_epoch)
@@ -1870,10 +1918,13 @@ template <class Clock> class BasicReactor {
             fail_repl_replies("-TRYAGAIN epoch changed\r\n");
         }
         if (repl_state_ && res.status == repl::ApplyStatus::ok &&
-            res.ack && !res.ack->durable && flush == Time::max()) {
+            res.ack && !res.ack->durable && !defer_commit && flush == Time::max()) {
             flush = clock.now() + interval;
         }
         return res;
+    }
+    repl::Ack flush_deferred_repl_backup() {
+        return repl_state_->replica.flush_deferred_durable();
     }
     // Zero-hop ack ingestion on the owning reactor thread.
     bool on_repl_ack(const repl::Ack& ack) {
@@ -2003,6 +2054,9 @@ template <class Clock> class BasicReactor {
                 for (auto& p : repl_state_->pending_replies)
                     if (p.target == &target)
                         p.target = nullptr;
+                for (auto& w : repl_state_->turn_durable_waiters)
+                    if (w.target == &target)
+                        w.target = nullptr;
             }
             if (mget_target == &target)
                 mget_target = nullptr;
@@ -2538,6 +2592,33 @@ template <class Clock> class BasicReactor {
                 }
                 members = 0;
                 const bool need_sync_commit = (tier == repl::ReplTier::durable) || db.pending_keys;
+                if (batch_turn_durable_ && tier == repl::ReplTier::durable && !db.pending_keys &&
+                    !writer) {
+                    std::vector<std::string> mut_keys;
+                    mut_keys.reserve(repl_mutations.size());
+                    for (const auto& m : repl_mutations) {
+                        mut_keys.push_back(m.key);
+                        repl_state_->turn_durable_mutations.push_back(m);
+                    }
+                    repl_state_->track_pending_keys(mut_keys);
+                    repl_state_->turn_durable_wall_ms = repl_wall;
+                    target.awaiting_reply = true;
+                    repl_state_->turn_durable_waiters.push_back(
+                        {&target, std::move(reply), std::move(mut_keys)});
+                    for (size_t i = 0; i < group_members; ++i) {
+                        if (auto* f = group_followers[i]) {
+                            f->awaiting_reply = true;
+                            repl_state_->turn_durable_waiters.push_back({f, "+OK\r\n", {}});
+                        }
+                    }
+                    if (profile)
+                        timing.command.add(clock.now() - started);
+                    if (repl_state_->turn_durable_waiters.size() >= 32)
+                        flush_turn_durable();
+                    return;
+                }
+                if (!repl_state_->turn_durable_mutations.empty())
+                    flush_turn_durable();
                 const bool async_pub =
                     need_sync_commit && writer && db.begin_publication(*writer, packing, !pending);
                 if (need_sync_commit && !async_pub)
@@ -2653,6 +2734,8 @@ template <class Clock> class BasicReactor {
         if (repl_state_ && !repl_state_->inflight_key_refs.empty() && !args.empty()) {
             const std::string op = upper(args[0]);
             if (get || !repl::is_repl_bypass_command(op)) {
+                if (!repl_state_->turn_durable_mutations.empty())
+                    flush_turn_durable();
                 if (const auto* barrier = repl_state_->find_key_barrier(args, op)) {
                     target.awaiting_reply = true;
                     repl_state_->pending_replies.push_back(
@@ -2671,6 +2754,7 @@ template <class Clock> class BasicReactor {
   public:
     // Called even when sockets stay busy. Timers never depend on an idle poll.
     void advance() {
+        flush_turn_durable();
 #ifdef TOWER_TURN_CLOCK
         ++turns.turns;
 #endif

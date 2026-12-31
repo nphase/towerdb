@@ -224,6 +224,7 @@ int main(int argc, char** argv) try {
     int start_id = 0;
     int client_id = 1;
     double duration_s = 20.0;
+    bool split_conns = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -236,6 +237,7 @@ int main(int argc, char** argv) try {
         else if (a == "--start-id" && i + 1 < argc) start_id = std::stoi(argv[++i]);
         else if (a == "--client-id" && i + 1 < argc) client_id = std::stoi(argv[++i]);
         else if (a == "--duration" && i + 1 < argc) duration_s = std::stod(argv[++i]);
+        else if (a == "--split-conns") split_conns = true;
     }
 
     auto sm = SlotMap::fetch(seed_host, seed_port);
@@ -327,18 +329,41 @@ int main(int argc, char** argv) try {
                                   std::to_string(t) + "_" + std::to_string(c);
                     cap_node[c] = sm.slot_to_node[tower::cluster::slot_of(cap_keys[c], tower::cluster::SlotScheme::crc16_16384)];
                 }
+                const bool is_write_worker = split_conns && (threads >= 4) && (t >= (threads * 3) / 4);
+                const bool is_read_worker = split_conns && (threads >= 4) && !is_write_worker;
                 auto deadline = steady_clock::now() + duration<double>(duration_s);
                 while (steady_clock::now() < deadline) {
                     int kid = (rng() % 100 < 80) ? static_cast<int>(rng() % hot_n)
                                                  : static_cast<int>(rng() % n_keys);
                     uint64_t r = rng() % 100;
-                    if (mode == "get" || r < 68) {
+                    if (is_write_worker) {
+                        if (r < 55) {
+                            size_t n = prof_node[kid];
+                            send_bufs[n] += encode_cmd({"SET", prof_keys[kid], prof_val});
+                            pending_ops[n].push_back(OP_SET_PROF);
+                            if (static_cast<int>(pending_ops[n].size()) >= pipeline)
+                                flush_node(n);
+                        } else if (r < 75) {
+                            size_t n = aud_node[kid];
+                            send_bufs[n] += encode_cmd({"SET", aud_keys[kid], aud_val});
+                            pending_ops[n].push_back(OP_SET_AUD);
+                            if (static_cast<int>(pending_ops[n].size()) >= pipeline)
+                                flush_node(n);
+                        } else {
+                            int c = kid & 31;
+                            size_t n = cap_node[c];
+                            send_bufs[n] += encode_cmd({"INCRLIMIT", cap_keys[c], "1", "100000"});
+                            pending_ops[n].push_back(OP_INCR);
+                            if (static_cast<int>(pending_ops[n].size()) >= pipeline)
+                                flush_node(n);
+                        }
+                    } else if (mode == "get" || (is_read_worker && r < 80) || (!is_read_worker && r < 68)) {
                         size_t n = prof_node[kid];
                         send_bufs[n] += encode_cmd({"GET", prof_keys[kid]});
                         pending_ops[n].push_back(OP_GET);
                         if (static_cast<int>(pending_ops[n].size()) >= pipeline)
                             flush_node(n);
-                    } else if (r < 85) {
+                    } else if (is_read_worker || r < 85) {
                         size_t n = prof_node[kid];
                         send_bufs[n] += encode_cmd({"GETMETA", prof_keys[kid]});
                         pending_ops[n].push_back(OP_GETMETA);

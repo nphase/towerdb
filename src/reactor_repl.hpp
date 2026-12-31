@@ -61,12 +61,21 @@ struct ReactorReplState {
         std::vector<std::string> keys;
     };
 
+    struct TurnDurableWaiter {
+        ReplyTarget* target = nullptr;
+        std::string reply;
+        std::vector<std::string> keys;
+    };
+
     PartitionReplica replica;
     QuorumTracker quorum;
     ReplSendFn on_send;
     const NamespaceTable* namespaces = nullptr;
     std::deque<PendingReplReply> pending_replies;
     std::unordered_map<std::string, uint32_t> inflight_key_refs;
+    std::vector<ReplMutation> turn_durable_mutations;
+    std::vector<TurnDurableWaiter> turn_durable_waiters;
+    uint64_t turn_durable_wall_ms = 0;
 
     void track_pending_keys(const std::vector<std::string>& keys) {
         for (const auto& k : keys)

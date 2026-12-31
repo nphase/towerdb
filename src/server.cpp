@@ -137,6 +137,7 @@ struct Server {
     std::optional<repl::WatermarkFile> watermark_file;
     uint64_t persisted_wm_epoch = 0;
     uint64_t persisted_wm_lsn = 0;
+    uint64_t last_wm_save_ms = 0;
     struct LiveImportState {
         bool active = false;
         int from_node = 0;
@@ -324,19 +325,24 @@ struct Server {
         }
         return ok;
     }
-    void maybe_persist_watermark() {
+    void maybe_persist_watermark(bool force = false) {
         if (!watermark_file || !reactor || !reactor->repl_enabled())
             return;
         const auto* rep = reactor->repl_replica();
         if (!rep)
             return;
         const uint64_t ep = rep->current_epoch();
-        const uint64_t lsn = rep->last_lsn();
-        if (ep != persisted_wm_epoch || lsn != persisted_wm_lsn) {
-            if (watermark_file->save(static_cast<uint32_t>(owner), ep, lsn)) {
-                persisted_wm_epoch = ep;
-                persisted_wm_lsn = lsn;
-            }
+        const uint64_t lsn = rep->durable_lsn();
+        if (ep == persisted_wm_epoch && lsn == persisted_wm_lsn)
+            return;
+        const uint64_t now = now_ms();
+        if (!force && ep == persisted_wm_epoch && last_wm_save_ms != 0 &&
+            now < last_wm_save_ms + 250)
+            return;
+        if (watermark_file->save(static_cast<uint32_t>(owner), ep, lsn)) {
+            persisted_wm_epoch = ep;
+            persisted_wm_lsn = lsn;
+            last_wm_save_ms = now;
         }
     }
     void reconcile_cluster_state() {
@@ -410,19 +416,38 @@ struct Server {
         if (!repl_transport->queue(owner).drain(repl_drain_buf, 64))
             return;
         bool applied_batch = false;
-        for (const auto& ev : repl_drain_buf) {
+        int deferred_durable_from = 0;
+        for (size_t idx = 0; idx < repl_drain_buf.size(); ++idx) {
+            const auto& ev = repl_drain_buf[idx];
             switch (ev.type) {
             case repl::ReplWireType::batch: {
                 const bool was_primary =
                     reactor->repl_replica() &&
                     reactor->repl_replica()->role() == repl::ReplicaRole::primary;
-                auto res = reactor->apply_repl_batch(ev.payload);
+                const bool next_is_same_batch =
+                    (idx + 1 < repl_drain_buf.size() &&
+                     repl_drain_buf[idx + 1].type == repl::ReplWireType::batch &&
+                     repl_drain_buf[idx + 1].from_node == ev.from_node &&
+                     repl_drain_buf[idx + 1].partition_id == ev.partition_id);
+                auto res = reactor->apply_repl_batch(ev.payload, next_is_same_batch);
                 if (res.ok() && res.ack && ev.from_node > 0) {
                     applied_batch = true;
-                    maybe_persist_watermark();
                     repl_primary_of_part[ev.partition_id] = ev.from_node;
-                    repl_transport->send_ack(ev.from_node, *res.ack);
+                    if (next_is_same_batch) {
+                        deferred_durable_from = ev.from_node;
+                    } else if (deferred_durable_from == ev.from_node) {
+                        auto cum_ack = reactor->flush_deferred_repl_backup();
+                        deferred_durable_from = 0;
+                        repl_transport->send_ack(ev.from_node, cum_ack);
+                    } else {
+                        repl_transport->send_ack(ev.from_node, *res.ack);
+                    }
                 } else {
+                    if (deferred_durable_from > 0) {
+                        auto cum_ack = reactor->flush_deferred_repl_backup();
+                        repl_transport->send_ack(deferred_durable_from, cum_ack);
+                        deferred_durable_from = 0;
+                    }
                     if (was_primary) {
                         repl_catchup_needed = true;
                         repl_force_live_catchup = true;
@@ -550,6 +575,10 @@ struct Server {
             case repl::ReplWireType::hello:
                 break;
             }
+        }
+        if (deferred_durable_from > 0) {
+            auto cum_ack = reactor->flush_deferred_repl_backup();
+            repl_transport->send_ack(deferred_durable_from, cum_ack);
         }
         if (applied_batch && cluster_coord) {
             repl_catchup_needed = false;
@@ -2140,6 +2169,7 @@ struct Server {
             }
         }
         if (repl_transport && reactor->repl_enabled()) {
+            reactor->enable_turn_durable_batch(true);
             reactor->set_repl_send([this](uint32_t pid, View encoded_frame) {
                 if (cluster_coord) {
                     auto snap = cluster_coord->snapshot();
@@ -2511,14 +2541,14 @@ struct Server {
             // accepted requests before the last commit and before pipes close.
             group->fence.arrive_and_wait();
             reactor->shutdown();
-            maybe_persist_watermark();
+            maybe_persist_watermark(true);
             snapshot();
             deliver();
             receive(Inbox::limit);
         }
         if (reactor) {
             reactor->shutdown();
-            maybe_persist_watermark();
+            maybe_persist_watermark(true);
         }
         if (repl_transport && !group)
             repl_transport->attach_owner(0, -1);

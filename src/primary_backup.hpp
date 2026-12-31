@@ -1071,11 +1071,21 @@ class PartitionReplica {
 
     // Backup apply path (wire frame overload): verifies CRC32C + hash checksum, epoch fencing,
     // and sequential LSN before applying directly to the backup's Engine.
-    ApplyResult apply_batch(View encoded_frame, uint64_t now_ms) {
+    ApplyResult apply_batch(View encoded_frame, uint64_t now_ms, bool defer_commit = false) {
         auto decoded = ReplBatch::try_decode(encoded_frame);
         if (!decoded)
             return {ApplyStatus::corrupt_batch, std::nullopt, "corrupt or truncated ReplBatch"};
-        return apply_decoded(*decoded, std::string(encoded_frame), now_ms);
+        return apply_decoded(*decoded, std::string(encoded_frame), now_ms, defer_commit);
+    }
+
+    // Commits any deferred durable backup batches in one fsync/fdatasync and returns a
+    // cumulative durable Ack for the latest applied LSN.
+    Ack flush_deferred_durable() {
+        if (last_lsn_ > durable_lsn_) {
+            db_.commit();
+            durable_lsn_ = last_lsn_;
+        }
+        return Ack{node_id_, current_epoch_, durable_lsn_, true, partition_id_};
     }
 
     ApplyResult apply_batch(const ReplBatch& batch, uint64_t now_ms) {
@@ -1175,7 +1185,8 @@ class PartitionReplica {
     }
 
   private:
-    ApplyResult apply_decoded(const ReplBatch& batch, std::string encoded, uint64_t /*now_ms*/) {
+    ApplyResult apply_decoded(const ReplBatch& batch, std::string encoded, uint64_t /*now_ms*/,
+                              bool defer_commit = false) {
         if (batch.partition_id != partition_id_)
             return {ApplyStatus::wrong_partition, std::nullopt, "partition_id mismatch"};
         if (batch.mutations.empty())
@@ -1206,18 +1217,18 @@ class PartitionReplica {
 
         db_.batch(std::move(records));
         const bool is_durable = (batch.tier == ReplTier::durable);
-        if (is_durable)
+        if (is_durable && !defer_commit)
             db_.commit();
 
         last_lsn_ = batch.lsn;
-        if (is_durable)
+        if (is_durable && !defer_commit)
             durable_lsn_ = batch.lsn;
 
         tail_log_.append(batch.epoch, batch.lsn, std::move(encoded));
         ++stats_.batches_applied;
 
         return {ApplyStatus::ok,
-                Ack{node_id_, batch.epoch, batch.lsn, is_durable, partition_id_},
+                Ack{node_id_, batch.epoch, batch.lsn, is_durable && !defer_commit, partition_id_},
                 {}};
     }
 
