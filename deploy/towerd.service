@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Production systemd unit for towerd (--cluster-mode or standalone).
+# Configure node-specific flags in /etc/towerdb/towerd.env via TOWERD_ARGS.
+
+[Unit]
+Description=TowerDB Distributed Key-Value Store (towerd)
+Documentation=https://github.com/towerdb/towerdb
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=towerdb
+Group=towerdb
+EnvironmentFile=-/etc/towerdb/towerd.env
+WorkingDirectory=/var/lib/towerdb
+ExecStart=/usr/local/bin/towerd $TOWERD_ARGS
+# SIGHUP triggers in-place TLS certificate hot-reload without dropping connections.
+ExecReload=/bin/kill -HUP $MAINPID
+# SIGTERM triggers graceful primary leadership handoff before exit.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2s
+LimitNOFILE=1048576
+LimitMEMLOCK=infinity
+StateDirectory=towerdb
+ConfigurationDirectory=towerdb
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/towerdb
+
+[Install]
+WantedBy=multi-user.target

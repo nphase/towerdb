@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Prometheus scrape configuration for TowerDB cluster exporter.
+
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: towerdb
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - towerdb-exporter:9121
+        labels:
+          cluster: towerdb-local

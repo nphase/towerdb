@@ -1,0 +1,297 @@
+# SPDX-License-Identifier: BUSL-1.1
+# 4-node TowerDB cluster (3 libraft Group 0 voters + 1 data-only node)
+# with Prometheus metrics exporter, Prometheus, and auto-provisioned Grafana.
+
+services:
+  towerdb-1:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: towerdb:latest
+    container_name: towerdb-1
+    hostname: towerdb-1
+    stop_signal: SIGTERM
+    stop_grace_period: 15s
+    ports:
+      - "6381:6380"
+    volumes:
+      - towerdb-1-data:/var/lib/towerdb
+    command:
+      - "--file"
+      - "/var/lib/towerdb/towerdb.db"
+      - "--bind"
+      - "0.0.0.0"
+      - "--port"
+      - "6380"
+      - "--shards"
+      - "3"
+      - "--pages"
+      - "65536"
+      - "--keys"
+      - "100000"
+      - "--reactor"
+      - "--ring"
+      - "--repl-node-id"
+      - "1"
+      - "--repl-listen"
+      - "0.0.0.0:16380"
+      - "--repl-host"
+      - "towerdb-1"
+      - "--cluster-mode"
+      - "--g0-voter-id"
+      - "1"
+      - "--g0-voters"
+      - "1=towerdb-1:6380,2=towerdb-2:6380,3=towerdb-3:6380"
+      - "--g0-raft-peers"
+      - "1=towerdb-1:17001,2=towerdb-2:17001,3=towerdb-3:17001"
+      - "--g0-dir"
+      - "/var/lib/towerdb/g0"
+      - "--g0-partitions"
+      - "3"
+      - "--g0-rf"
+      - "3"
+      - "--slot-scheme"
+      - "crc16"
+      - "--auto-failover"
+    networks:
+      - towerdb-net
+    restart: unless-stopped
+
+  towerdb-2:
+    image: towerdb:latest
+    container_name: towerdb-2
+    hostname: towerdb-2
+    stop_signal: SIGTERM
+    stop_grace_period: 15s
+    ports:
+      - "6382:6380"
+    volumes:
+      - towerdb-2-data:/var/lib/towerdb
+    command:
+      - "--file"
+      - "/var/lib/towerdb/towerdb.db"
+      - "--bind"
+      - "0.0.0.0"
+      - "--port"
+      - "6380"
+      - "--shards"
+      - "3"
+      - "--pages"
+      - "65536"
+      - "--keys"
+      - "100000"
+      - "--reactor"
+      - "--ring"
+      - "--repl-node-id"
+      - "2"
+      - "--repl-listen"
+      - "0.0.0.0:16380"
+      - "--repl-host"
+      - "towerdb-2"
+      - "--cluster-mode"
+      - "--g0-voter-id"
+      - "2"
+      - "--g0-voters"
+      - "1=towerdb-1:6380,2=towerdb-2:6380,3=towerdb-3:6380"
+      - "--g0-raft-peers"
+      - "1=towerdb-1:17001,2=towerdb-2:17001,3=towerdb-3:17001"
+      - "--g0-dir"
+      - "/var/lib/towerdb/g0"
+      - "--g0-partitions"
+      - "3"
+      - "--g0-rf"
+      - "3"
+      - "--slot-scheme"
+      - "crc16"
+      - "--auto-failover"
+    networks:
+      - towerdb-net
+    restart: unless-stopped
+
+  towerdb-3:
+    image: towerdb:latest
+    container_name: towerdb-3
+    hostname: towerdb-3
+    stop_signal: SIGTERM
+    stop_grace_period: 15s
+    ports:
+      - "6383:6380"
+    volumes:
+      - towerdb-3-data:/var/lib/towerdb
+    command:
+      - "--file"
+      - "/var/lib/towerdb/towerdb.db"
+      - "--bind"
+      - "0.0.0.0"
+      - "--port"
+      - "6380"
+      - "--shards"
+      - "3"
+      - "--pages"
+      - "65536"
+      - "--keys"
+      - "100000"
+      - "--reactor"
+      - "--ring"
+      - "--repl-node-id"
+      - "3"
+      - "--repl-listen"
+      - "0.0.0.0:16380"
+      - "--repl-host"
+      - "towerdb-3"
+      - "--cluster-mode"
+      - "--g0-voter-id"
+      - "3"
+      - "--g0-voters"
+      - "1=towerdb-1:6380,2=towerdb-2:6380,3=towerdb-3:6380"
+      - "--g0-raft-peers"
+      - "1=towerdb-1:17001,2=towerdb-2:17001,3=towerdb-3:17001"
+      - "--g0-dir"
+      - "/var/lib/towerdb/g0"
+      - "--g0-partitions"
+      - "3"
+      - "--g0-rf"
+      - "3"
+      - "--slot-scheme"
+      - "crc16"
+      - "--auto-failover"
+    networks:
+      - towerdb-net
+    restart: unless-stopped
+
+  towerdb-4:
+    image: towerdb:latest
+    container_name: towerdb-4
+    hostname: towerdb-4
+    stop_signal: SIGTERM
+    stop_grace_period: 15s
+    depends_on:
+      - towerdb-1
+      - towerdb-2
+      - towerdb-3
+    ports:
+      - "6384:6380"
+    volumes:
+      - towerdb-4-data:/var/lib/towerdb
+    command:
+      - "--file"
+      - "/var/lib/towerdb/towerdb.db"
+      - "--bind"
+      - "0.0.0.0"
+      - "--port"
+      - "6380"
+      - "--shards"
+      - "3"
+      - "--pages"
+      - "65536"
+      - "--keys"
+      - "100000"
+      - "--reactor"
+      - "--ring"
+      - "--repl-node-id"
+      - "4"
+      - "--repl-listen"
+      - "0.0.0.0:16380"
+      - "--repl-host"
+      - "towerdb-4"
+      - "--cluster-mode"
+      - "--g0-voters"
+      - "1=towerdb-1:6380,2=towerdb-2:6380,3=towerdb-3:6380"
+      - "--g0-partitions"
+      - "3"
+      - "--g0-rf"
+      - "3"
+      - "--slot-scheme"
+      - "crc16"
+      - "--auto-failover"
+    networks:
+      - towerdb-net
+    restart: unless-stopped
+
+  towerdb-exporter:
+    image: towerdb:latest
+    container_name: towerdb-exporter
+    depends_on:
+      - towerdb-1
+      - towerdb-2
+      - towerdb-3
+      - towerdb-4
+    entrypoint:
+      - "python3"
+      - "/usr/local/bin/metrics_exporter.py"
+    command:
+      - "--listen"
+      - "0.0.0.0:9121"
+      - "--targets"
+      - "towerdb-1:6380,towerdb-2:6380,towerdb-3:6380,towerdb-4:6380"
+    ports:
+      - "9121:9121"
+    healthcheck:
+      test:
+        - "CMD"
+        - "python3"
+        - "-c"
+        - "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:9121/healthz', timeout=2).status == 200"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    networks:
+      - towerdb-net
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: towerdb-prometheus
+    depends_on:
+      - towerdb-exporter
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+    networks:
+      - towerdb-net
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: towerdb-grafana
+    depends_on:
+      - prometheus
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/grafana-dashboard.json
+    volumes:
+      - ./grafana-dashboard.json:/var/lib/grafana/dashboards/grafana-dashboard.json:ro
+      - grafana-data:/var/lib/grafana
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+      - >-
+        mkdir -p /etc/grafana/provisioning/datasources /etc/grafana/provisioning/dashboards &&
+        printf 'apiVersion: 1\ndatasources:\n  - name: Prometheus\n    type: prometheus\n    access: proxy\n    url: http://prometheus:9090\n    isDefault: true\n' > /etc/grafana/provisioning/datasources/prometheus.yaml &&
+        printf 'apiVersion: 1\nproviders:\n  - name: TowerDB\n    type: file\n    disableDeletion: false\n    updateIntervalSeconds: 30\n    options:\n      path: /var/lib/grafana/dashboards\n' > /etc/grafana/provisioning/dashboards/towerdb.yaml &&
+        exec /run.sh
+    networks:
+      - towerdb-net
+    restart: unless-stopped
+
+volumes:
+  towerdb-1-data:
+  towerdb-2-data:
+  towerdb-3-data:
+  towerdb-4-data:
+  prometheus-data:
+  grafana-data:
+
+networks:
+  towerdb-net:
+    driver: bridge

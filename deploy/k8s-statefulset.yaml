@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Production Kubernetes manifest for a 3-voter TowerDB cluster with sidecar Prometheus exporter.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: towerdb
+  labels:
+    app.kubernetes.io/name: towerdb
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: towerdb-config
+  namespace: towerdb
+  labels:
+    app.kubernetes.io/name: towerdb
+data:
+  namespaces.toml: |
+    [namespace.default]
+    durability = "durable"
+    flush_interval_ms = 10
+    default_ttl = "24h"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: towerdb-headless
+  namespace: towerdb
+  labels:
+    app.kubernetes.io/name: towerdb
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: towerdb
+  ports:
+    - name: resp
+      port: 6380
+      targetPort: 6380
+    - name: repl
+      port: 16380
+      targetPort: 16380
+    - name: raft
+      port: 17001
+      targetPort: 17001
+    - name: metrics
+      port: 9121
+      targetPort: 9121
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: towerdb
+  namespace: towerdb
+  labels:
+    app.kubernetes.io/name: towerdb
+spec:
+  serviceName: towerdb-headless
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: towerdb
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: towerdb
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9121"
+        prometheus.io/path: "/metrics"
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
+      containers:
+        - name: towerd
+          image: towerdb:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              ORDINAL="${HOSTNAME##*-}"
+              NODE_ID=$((ORDINAL + 1))
+              FQDN="${HOSTNAME}.towerdb-headless.towerdb.svc.cluster.local"
+              VOTERS="1=towerdb-0.towerdb-headless.towerdb.svc.cluster.local:6380,2=towerdb-1.towerdb-headless.towerdb.svc.cluster.local:6380,3=towerdb-2.towerdb-headless.towerdb.svc.cluster.local:6380"
+              RAFT_PEERS="1=towerdb-0.towerdb-headless.towerdb.svc.cluster.local:17001,2=towerdb-1.towerdb-headless.towerdb.svc.cluster.local:17001,3=towerdb-2.towerdb-headless.towerdb.svc.cluster.local:17001"
+              exec /usr/local/bin/towerd \
+                --file /var/lib/towerdb/towerdb.db \
+                --config /etc/towerdb/namespaces.toml \
+                --bind 0.0.0.0 \
+                --port 6380 \
+                --shards 3 \
+                --pages 65536 \
+                --keys 100000 \
+                --reactor \
+                --ring \
+                --repl-node-id "${NODE_ID}" \
+                --repl-listen 0.0.0.0:16380 \
+                --repl-host "${FQDN}" \
+                --cluster-mode \
+                --g0-voter-id "${NODE_ID}" \
+                --g0-voters "${VOTERS}" \
+                --g0-raft-peers "${RAFT_PEERS}" \
+                --g0-dir /var/lib/towerdb/g0 \
+                --g0-partitions 3 \
+                --g0-rf 3 \
+                --slot-scheme crc16 \
+                --auto-failover
+          ports:
+            - name: resp
+              containerPort: 6380
+            - name: repl
+              containerPort: 16380
+            - name: raft
+              containerPort: 17001
+          readinessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - "import socket; s=socket.create_connection(('127.0.0.1', 6380), 2); s.sendall(b'*1\\r\\n$4\\r\\nPING\\r\\n'); d=s.recv(16); s.close(); assert d.startswith(b'+PONG')"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - "import socket; s=socket.create_connection(('127.0.0.1', 6380), 2); s.sendall(b'*1\\r\\n$4\\r\\nPING\\r\\n'); d=s.recv(16); s.close(); assert d.startswith(b'+PONG')"
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/towerdb
+            - name: config
+              mountPath: /etc/towerdb
+              readOnly: true
+        - name: metrics-exporter
+          image: towerdb:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - /usr/local/bin/metrics_exporter.py
+            - --listen
+            - 0.0.0.0:9121
+            - --targets
+            - 127.0.0.1:6380
+          ports:
+            - name: metrics
+              containerPort: 9121
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 9121
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 9121
+            initialDelaySeconds: 10
+            periodSeconds: 10
+      volumes:
+        - name: config
+          configMap:
+            name: towerdb-config
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 50Gi

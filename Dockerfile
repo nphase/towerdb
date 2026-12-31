@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Multi-stage production container image for towerd, towerctl, and metrics_exporter.py.
+
+FROM ubuntu:24.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    pkg-config \
+    libssl-dev \
+    libuv1-dev \
+    libraft-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY . /src
+
+RUN cmake -S . -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DTOWER_RAFT=ON \
+    -DTOWER_LEGACY_PROTOTYPES=OFF \
+    && cmake --build build --target towerd towerctl -j"$(nproc)" \
+    && strip build/towerd build/towerctl
+
+FROM ubuntu:24.04 AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libssl3 \
+    libuv1 \
+    python3 \
+    ca-certificates \
+    && (apt-get install -y --no-install-recommends libraft2 \
+        || apt-get install -y --no-install-recommends libraft0) \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/build/towerd /usr/local/bin/towerd
+COPY --from=builder /src/build/towerctl /usr/local/bin/towerctl
+COPY --from=builder /src/tools/metrics_exporter.py /usr/local/bin/metrics_exporter.py
+
+RUN chmod 0755 /usr/local/bin/towerd /usr/local/bin/towerctl /usr/local/bin/metrics_exporter.py \
+    && groupadd --system towerdb \
+    && useradd --system --gid towerdb --home-dir /var/lib/towerdb --shell /usr/sbin/nologin towerdb \
+    && mkdir -p /var/lib/towerdb /etc/towerdb \
+    && chown -R towerdb:towerdb /var/lib/towerdb /etc/towerdb
+
+USER towerdb
+WORKDIR /var/lib/towerdb
+
+# 6380: RESP client, 16380: replication mesh, 17001: Group 0 libraft, 9121: Prometheus exporter
+EXPOSE 6380 16380 17001 9121
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+    CMD python3 -c "import os, socket; s = socket.create_connection(('127.0.0.1', int(os.environ.get('TOWER_PORT', '6380'))), 2); s.sendall(b'*1\r\n\$4\r\nPING\r\n'); data = s.recv(16); s.close(); assert data.startswith(b'+PONG')"
+
+ENTRYPOINT ["/usr/local/bin/towerd"]
