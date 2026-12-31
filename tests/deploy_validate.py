@@ -219,6 +219,8 @@ def validate_docker_compose() -> None:
         assert "prometheus.yml" in prom_vols
         graf_vols = " ".join(str(x) for x in services["grafana"].get("volumes", []))
         assert "grafana-dashboard.json" in graf_vols
+        graf_ep = " ".join(str(x) for x in services["grafana"].get("entrypoint", []))
+        assert "uid: Prometheus" in graf_ep, "grafana provisioned datasource missing uid: Prometheus"
     else:
         assert "services:" in text
         for name in required_services:
@@ -230,6 +232,7 @@ def validate_docker_compose() -> None:
             "metrics_exporter.py",
             "prometheus.yml",
             "grafana-dashboard.json",
+            "uid: Prometheus",
         ):
             assert token in text, f"docker-compose missing {token}"
     print("[ok] deploy/docker-compose.cluster.yml")

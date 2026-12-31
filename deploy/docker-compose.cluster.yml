@@ -277,7 +277,7 @@ services:
       - "-c"
       - >-
         mkdir -p /etc/grafana/provisioning/datasources /etc/grafana/provisioning/dashboards &&
-        printf 'apiVersion: 1\ndatasources:\n  - name: Prometheus\n    type: prometheus\n    access: proxy\n    url: http://prometheus:9090\n    isDefault: true\n' > /etc/grafana/provisioning/datasources/prometheus.yaml &&
+        printf 'apiVersion: 1\ndatasources:\n  - name: Prometheus\n    uid: Prometheus\n    type: prometheus\n    access: proxy\n    url: http://prometheus:9090\n    isDefault: true\n' > /etc/grafana/provisioning/datasources/prometheus.yaml &&
         printf 'apiVersion: 1\nproviders:\n  - name: TowerDB\n    type: file\n    disableDeletion: false\n    updateIntervalSeconds: 30\n    options:\n      path: /var/lib/grafana/dashboards\n' > /etc/grafana/provisioning/dashboards/towerdb.yaml &&
         exec /run.sh
     networks:
