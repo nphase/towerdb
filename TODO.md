@@ -1,8 +1,8 @@
 # TowerDB engineering tasks
 
-See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **M9–M16 consolidation, qualification & clustering**) and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
+See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **M9–M17 consolidation, qualification & clustering**) and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
 
-## Consolidation, qualification & clustering milestones (M9–M16)
+## Consolidation, qualification & clustering milestones (M9–M17)
 
 ### M9 — Core engine integrity & anomaly closure
 - [x] Reject checksum-valid deletion records, changed expiry flags and changed size classes at live index positions (`src/engine.cpp`: `decode_indexed`, `Engine::load`, `Engine::inspect_get`, `Engine::reclaim`, `Engine::visit_committed`). Covered GET, MGET (sync + async, whole-page + sector), two-bank checkpoint copying and ring cleanup before publication, including packed records and cold reopen (`tests/engine.cpp`, `tests/async_mget.cpp`).
@@ -46,11 +46,15 @@ See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **
 - [x] Implement runnable `tower_pb` service (`src/pb_node.cpp`, `CMakeLists.txt`) combining `libraft` Group 0, per-partition `PartitionReplica` (file or SPDK NVMe), `--config`, `--slot-scheme`, and optional client/peer TLS 1.3 mTLS, alongside the 3-node Linux integration test (`tests/pb_cluster.py`, `pb_cluster`).
 - [x] Run Linux `pb_cluster` integration verification under Release + ASan+UBSan (`-DTOWER_RAFT=ON`, Ubuntu 24.04 `n2-standard-4`, `libraft 0.22.0`): Release (2/2) and ASan+UBSan (2/2) passed after fixing page-cache 8-way rounding, batched `g0_replies` aliasing, `pwrite` error checks, and catchup-storm dedup (`4b6a937`).
 - [x] Run live 3-host GCE C3 Titanium SPDK NVMe qualification for `tower_pb` (3× `c3-standard-4-lssd` + 1× `c3-standard-4`, end-to-end client/peer TLS 1.3 mTLS + `AUTH`, TOML `namespaces.toml`, CRC16-16384): **`durable` `SET` 371.2 µs p50 / 431.6 µs p99** (**6.1× faster p50, 36.6× tighter p99** than M14 Multi-Raft; exact 2,000 pages / 2,000 barriers identically on all 3 SSDs), **`periodic` 119.3 µs p50** (84 pages / 14–16 barriers), **`async` 71.5 µs p50** (85–88 pages / 10–12 barriers), leader-lease `GET` **82.1 µs p99**, online `G0.REBALANCE` **17.9 ms** (500 keys, `live_exports=1`, `live_imports=1`), live `SIGKILL` + non-forced `G0.FAILOVER` **289.0 ms**, and M16 `INCRLIMIT`/`GETMETA`/`CAS`/`TOUCHTTL` verified live (`docs/m12-qualification.md`, `docs/replication.md`).
-- [ ] Embed `tower::repl::PartitionReplica` directly inside the pinned multi-owner SPDK `BasicReactor` hot path (`src/reactor.hpp`) for zero-hop multi-core NVMe replication.
+- [x] Embed `tower::repl::PartitionReplica` directly inside the pinned multi-owner SPDK `BasicReactor` hot path (`src/reactor.hpp`, `src/reactor_repl.hpp`, `src/primary_backup.hpp`: `record_staged_batch()` for exact 1× circular-log write amp, durable local+quorum wait, periodic RAM-quorum wait, async immediate + `on_send`, `LeaderLease` read/write gating, `on_repl_ack` epoch fencing, fast-path `default_ttl_ms` preservation, and `TOWER.REPL.*` / `--repl-*` opt-in wiring; see **M17** below and [docs/replication.md](docs/replication.md)).
 
 ### M16 — TOML Namespace Configuration & Adtech Workload Primitives
 - [x] Implement zero-dependency strict TOML namespace configuration (`src/namespace_config.hpp`: `NamespaceTable`, `[namespace.<name>]`, `durability`, `flush_interval_ms`, `default_ttl` with `ms`/`s`/`m`/`h`/`d` suffixes, `<ns>:` prefix matching, line-numbered validation errors) and wire `--config PATH` into `towerd` (`src/server_config.hpp`, `src/server.cpp`, `src/server_info.hpp`: `INFO` summary, `CONFIG GET` `tower-config`/`tower-namespaces`, reactor 3-arg `SET` TTL expansion), `tower_cluster`, and `tower_pb`.
 - [x] Implement binary-safe adtech primitives in `src/resp.hpp` / `src/resp.cpp`: `SET KEEPTTL`, `INCRLIMIT`, `GETMETA` (also permitted in `--read-only` mode), `TOUCHTTL`, and optimistic `CAS` backed by relocation- and reopen-stable 64-bit keyed SipHash-2-4 `record_version(value, expires)`; verified under ASan+UBSan in `tests/adtech_primitives.cpp` (`adtech_primitives`).
+
+### M17 — Embedded Zero-Hop `BasicReactor` Replication
+- [x] Embedded `PartitionReplica` + `QuorumTracker` directly into `BasicReactor` (`src/reactor_repl.hpp`, `src/reactor.hpp`, `src/primary_backup.hpp`: `ReactorOptions::repl`, `record_staged_batch()`, `note_local_durable()`, `on_repl_ack` epoch fencing, same-epoch ISR-shrink flush, fast-path `has_default_ttl()` preservation), paired with `tests/reactor_repl.cpp` (`reactor_repl`) and opt-in `towerd --repl-*` / `TOWER.REPL.*` controls ([docs/replication.md](docs/replication.md#7-embedded-zero-hop-reactor-replication-m17-srcreactor_replhpp)). Part A verified under `-Wall -Wextra -Wpedantic -fsanitize=address,undefined` across `engine_tests`, `async_mget_tests`, `primary_backup_tests`, `adtech_primitives`, and `reactor_tests`.
+- [ ] Wire live multi-core SPDK NVMe networked peer-replication transport on top of `BasicReactor`'s zero-hop hooks (`on_send` / `apply_repl_batch` / `on_repl_ack`); `tower_pb` currently provides the runnable 3-node networked service.
 
 ## Detailed experiment backlog (M0–M8 carryover)
 
