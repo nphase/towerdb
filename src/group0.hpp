@@ -182,6 +182,146 @@ struct Group0State {
         return out;
     }
 
+    static std::string cluster_node_hex_id(int node_id) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string out(40, '0');
+        uint64_t v = static_cast<uint32_t>(node_id);
+        for (size_t i = 0; i < 8; ++i) {
+            out[39 - i] = kHex[v & 0xfu];
+            v >>= 4;
+        }
+        return out;
+    }
+
+    // Standard Redis Cluster CLUSTER NODES RESP2 bulk string.
+    std::string cluster_nodes_resp(int self_node_id) const {
+        std::string body;
+        for (const auto& [id, n] : nodes) {
+            std::vector<std::pair<uint16_t, uint16_t>> owned_ranges;
+            int first_master = 0;
+            for (const auto& p : partitions) {
+                if (p.primary_node == id) {
+                    owned_ranges.push_back(slot_range_of_partition(p.partition_id));
+                } else if (first_master == 0 && contains_id(p.replicas, id) && p.primary_node > 0) {
+                    first_master = p.primary_node;
+                }
+            }
+
+            const bool is_master = partitions.empty() || !owned_ranges.empty();
+            const int cport = n.repl_port > 0 ? n.repl_port : (n.client_port + 10000);
+
+            std::string flags;
+            if (id == self_node_id)
+                flags += "myself,";
+            flags += is_master ? "master" : "slave";
+            if (!n.alive)
+                flags += ",fail";
+
+            std::string master_id = "-";
+            if (!is_master && first_master > 0)
+                master_id = cluster_node_hex_id(first_master);
+
+            body += cluster_node_hex_id(id);
+            body.push_back(' ');
+            body += n.host + ":" + std::to_string(n.client_port) + "@" + std::to_string(cport);
+            body.push_back(' ');
+            body += flags;
+            body.push_back(' ');
+            body += master_id;
+            body += " 0 ";
+            body += std::to_string(n.last_heartbeat_ms);
+            body.push_back(' ');
+            body += std::to_string(topology_epoch);
+            body.push_back(' ');
+            body += n.alive ? "connected" : "disconnected";
+            if (is_master) {
+                for (const auto& [s, e] : owned_ranges) {
+                    body.push_back(' ');
+                    if (s == e)
+                        body += std::to_string(s);
+                    else
+                        body += std::to_string(s) + "-" + std::to_string(e);
+                }
+            }
+            body.push_back('\n');
+        }
+        return bulk(body);
+    }
+
+    // Standard Redis Cluster CLUSTER INFO RESP2 bulk string.
+    std::string cluster_info_resp() const {
+        uint64_t slots_assigned = 0;
+        uint64_t slots_ok = 0;
+        uint64_t slots_fail = 0;
+        std::set<int> masters;
+        for (const auto& p : partitions) {
+            auto [s, e] = slot_range_of_partition(p.partition_id);
+            const uint64_t nslots = static_cast<uint64_t>(e) - static_cast<uint64_t>(s) + 1;
+            slots_assigned += nslots;
+            if (p.primary_node > 0)
+                masters.insert(p.primary_node);
+            auto it = nodes.find(p.primary_node);
+            if (it != nodes.end() && it->second.alive)
+                slots_ok += nslots;
+            else
+                slots_fail += nslots;
+        }
+        const bool ok = !partitions.empty() && slots_fail == 0;
+        std::string body;
+        body += "cluster_state:" + std::string(ok ? "ok" : "fail") + "\r\n";
+        body += "cluster_slots_assigned:" + std::to_string(slots_assigned) + "\r\n";
+        body += "cluster_slots_ok:" + std::to_string(slots_ok) + "\r\n";
+        body += "cluster_slots_pfail:0\r\n";
+        body += "cluster_slots_fail:" + std::to_string(slots_fail) + "\r\n";
+        body += "cluster_known_nodes:" + std::to_string(nodes.size()) + "\r\n";
+        body += "cluster_size:" + std::to_string(masters.size()) + "\r\n";
+        body += "cluster_current_epoch:" + std::to_string(topology_epoch) + "\r\n";
+        body += "cluster_my_epoch:" + std::to_string(topology_epoch) + "\r\n";
+        return bulk(body);
+    }
+
+    // Deterministically picks the lowest-ID alive node in p.isr other than p.primary_node (or 0).
+    int pick_failover_target(uint32_t pid) const {
+        if (pid >= partitions.size())
+            return 0;
+        const auto& p = partitions[pid];
+        int best = 0;
+        for (int cand : p.isr) {
+            if (cand == p.primary_node)
+                continue;
+            auto it = nodes.find(cand);
+            if (it != nodes.end() && it->second.alive) {
+                if (best == 0 || cand < best)
+                    best = cand;
+            }
+        }
+        return best;
+    }
+
+    // Returns partition IDs whose primary is dead/timed-out, lease has expired,
+    // and at least one other alive node exists in p.isr.
+    std::vector<uint32_t> stale_primaries_for_failover(uint64_t now_ms) const {
+        std::vector<uint32_t> stale;
+        for (const auto& p : partitions) {
+            if (p.lease_until_ms > now_ms)
+                continue;
+            bool primary_dead = false;
+            auto it = nodes.find(p.primary_node);
+            if (it == nodes.end() || !it->second.alive) {
+                primary_dead = true;
+            } else if (heartbeat_timeout_ms > 0 && it->second.last_heartbeat_ms > 0 &&
+                       now_ms > it->second.last_heartbeat_ms &&
+                       (now_ms - it->second.last_heartbeat_ms) > heartbeat_timeout_ms) {
+                primary_dead = true;
+            }
+            if (!primary_dead)
+                continue;
+            if (pick_failover_target(p.partition_id) != 0)
+                stale.push_back(p.partition_id);
+        }
+        return stale;
+    }
+
     // Standard Redis Cluster CLUSTER SLOTS RESP2 array.
     std::string cluster_slots_resp() const {
         std::string out = "*" + std::to_string(partitions.size()) + "\r\n";
@@ -220,12 +360,20 @@ struct Group0State {
             return apply_register(args, now_ms);
         if (op == "G0.HEARTBEAT")
             return apply_heartbeat(args, now_ms);
+        if (op == "G0.SWEEP_DEAD")
+            return apply_sweep_dead(args, now_ms);
         if (op == "G0.CONFIGURE_NS")
             return apply_configure_ns(args);
         if (op == "G0.INIT_PARTITIONS")
             return apply_init_partitions(args);
         if (op == "G0.SET_ISR")
             return apply_set_isr(args);
+        if (op == "G0.JOIN_ISR")
+            return apply_join_isr(args);
+        if (op == "G0.ADD_REPLICA")
+            return apply_add_replica(args);
+        if (op == "G0.REMOVE_REPLICA")
+            return apply_remove_replica(args);
         if (op == "G0.RENEW_LEASE")
             return apply_renew_lease(args, now_ms);
         if (op == "G0.PROMOTE" || op == "G0.FAILOVER")
@@ -236,6 +384,19 @@ struct Group0State {
             return args.size() == 1 ? bulk(topology_summary()) : "-ERR wrong number of arguments\r\n";
         if (op == "G0.CLUSTER_SLOTS")
             return args.size() == 1 ? cluster_slots_resp() : "-ERR wrong number of arguments\r\n";
+        if (op == "G0.CLUSTER_NODES") {
+            if (args.size() == 1)
+                return cluster_nodes_resp(0);
+            if (args.size() == 2) {
+                int self_id = 0;
+                if (!parse_int(args[1], self_id))
+                    return "-ERR invalid node_id\r\n";
+                return cluster_nodes_resp(self_id);
+            }
+            return "-ERR wrong number of arguments\r\n";
+        }
+        if (op == "G0.CLUSTER_INFO")
+            return args.size() == 1 ? cluster_info_resp() : "-ERR wrong number of arguments\r\n";
         return "-ERR unknown group0 command\r\n";
     }
 
@@ -537,6 +698,30 @@ struct Group0State {
         return "+OK\r\n";
     }
 
+    // G0.SWEEP_DEAD [now_ms]
+    std::string apply_sweep_dead(const Args& args, uint64_t now_ms) {
+        if (args.size() != 1 && args.size() != 2)
+            return "-ERR usage: G0.SWEEP_DEAD [now_ms]\r\n";
+        uint64_t sweep_now = now_ms;
+        if (args.size() == 2) {
+            if (!parse_int(args[1], sweep_now))
+                return "-ERR invalid now_ms\r\n";
+        }
+        int64_t marked = 0;
+        if (heartbeat_timeout_ms > 0) {
+            for (auto& [id, info] : nodes) {
+                (void)id;
+                if (info.alive && info.last_heartbeat_ms > 0 &&
+                    sweep_now > info.last_heartbeat_ms &&
+                    (sweep_now - info.last_heartbeat_ms) > heartbeat_timeout_ms) {
+                    info.alive = false;
+                    ++marked;
+                }
+            }
+        }
+        return integer(marked);
+    }
+
     // G0.CONFIGURE_NS <name> <durability> <flush_interval_ms> <default_ttl_ms>
     std::string apply_configure_ns(const Args& args) {
         if (args.size() != 5)
@@ -674,6 +859,67 @@ struct Group0State {
             next_isr.push_back(nid);
         }
         part.isr = std::move(next_isr);
+        ++topology_epoch;
+        return "+OK\r\n";
+    }
+
+    // G0.JOIN_ISR <partition_id> <node_id>
+    std::string apply_join_isr(const Args& args) {
+        if (args.size() != 3)
+            return "-ERR usage: G0.JOIN_ISR partition_id node_id\r\n";
+        uint32_t pid = 0;
+        int nid = 0;
+        if (!parse_int(args[1], pid) || pid >= partitions.size())
+            return "-ERR invalid partition_id\r\n";
+        if (!parse_int(args[2], nid) || nid <= 0)
+            return "-ERR invalid node_id\r\n";
+        if (!nodes.contains(nid))
+            return "-ERR unknown node\r\n";
+        auto& part = partitions[pid];
+        if (!contains_id(part.replicas, nid))
+            return "-ERR node is not a replica of partition\r\n";
+        if (!contains_id(part.isr, nid))
+            part.isr.push_back(nid);
+        ++topology_epoch;
+        return "+OK\r\n";
+    }
+
+    // G0.ADD_REPLICA <partition_id> <node_id>
+    std::string apply_add_replica(const Args& args) {
+        if (args.size() != 3)
+            return "-ERR usage: G0.ADD_REPLICA partition_id node_id\r\n";
+        uint32_t pid = 0;
+        int nid = 0;
+        if (!parse_int(args[1], pid) || pid >= partitions.size())
+            return "-ERR invalid partition_id\r\n";
+        if (!parse_int(args[2], nid) || nid <= 0)
+            return "-ERR invalid node_id\r\n";
+        if (!nodes.contains(nid))
+            return "-ERR unknown node\r\n";
+        auto& part = partitions[pid];
+        if (!contains_id(part.replicas, nid))
+            part.replicas.push_back(nid);
+        ++topology_epoch;
+        return "+OK\r\n";
+    }
+
+    // G0.REMOVE_REPLICA <partition_id> <node_id>
+    std::string apply_remove_replica(const Args& args) {
+        if (args.size() != 3)
+            return "-ERR usage: G0.REMOVE_REPLICA partition_id node_id\r\n";
+        uint32_t pid = 0;
+        int nid = 0;
+        if (!parse_int(args[1], pid) || pid >= partitions.size())
+            return "-ERR invalid partition_id\r\n";
+        if (!parse_int(args[2], nid) || nid <= 0)
+            return "-ERR invalid node_id\r\n";
+        auto& part = partitions[pid];
+        if (nid == part.primary_node)
+            return "-ERR cannot remove primary\r\n";
+        if (part.isr.size() == 1 && part.isr[0] == nid)
+            return "-ERR cannot leave ISR empty\r\n";
+        std::erase(part.replicas, nid);
+        std::erase(part.isr, nid);
         ++topology_epoch;
         return "+OK\r\n";
     }

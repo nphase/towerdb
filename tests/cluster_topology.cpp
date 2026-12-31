@@ -681,6 +681,362 @@ void check_group0_lifecycle() {
     require(cov64 == 65536, "full 65536 slot coverage for P=3");
 }
 
+void check_group0_redis_cluster_protocol() {
+    // 1. Verify cluster_node_hex_id produces strict 40-char lowercase hex [0-9a-f]{40}.
+    auto is_hex40 = [](const std::string& s) {
+        if (s.size() != 40)
+            return false;
+        for (char c : s) {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                return false;
+        }
+        return true;
+    };
+    std::set<std::string> hex_ids;
+    for (int id : {1, 2, 3, 4, 10, 16, 255, 100000}) {
+        auto h = Group0State::cluster_node_hex_id(id);
+        require(is_hex40(h), "cluster_node_hex_id must be 40 lowercase hex chars");
+        require(h == Group0State::cluster_node_hex_id(id), "cluster_node_hex_id must be deterministic");
+        require(hex_ids.insert(h).second, "distinct node_ids must have distinct hex IDs");
+    }
+
+    auto unwrap_bulk = [](const std::string& resp) -> std::string {
+        require(!resp.empty() && resp[0] == '$', "expected RESP bulk string");
+        auto crlf = resp.find("\r\n");
+        require(crlf != std::string::npos, "bulk header CRLF");
+        size_t len = std::stoull(resp.substr(1, crlf - 1));
+        require(resp.size() == crlf + 2 + len + 2, "bulk string exact length");
+        require(resp.ends_with("\r\n"), "bulk string trailing CRLF");
+        return resp.substr(crlf + 2, len);
+    };
+
+    Group0State g0(SlotScheme::crc16_16384, 500, 3000);
+    for (int id = 1; id <= 5; ++id) {
+        require(g0.apply({"G0.REGISTER", std::to_string(id),
+                          "10.70.0." + std::to_string(id),
+                          std::to_string(17010 + id),
+                          std::to_string(18010 + id), "2"},
+                         1000) == "+OK\r\n",
+                "register node for Redis Cluster protocol test");
+    }
+
+    // Before partitions exist: all nodes default to master, cluster_info is fail with 0 slots.
+    auto pre_nodes = unwrap_bulk(g0.cluster_nodes_resp(1));
+    require(pre_nodes.find(Group0State::cluster_node_hex_id(1) +
+                           " 10.70.0.1:17011@18011 myself,master - 0 1000 5 connected\n") !=
+                std::string::npos,
+            "pre-init self node is myself,master");
+    auto pre_info = unwrap_bulk(g0.cluster_info_resp());
+    require(pre_info.find("cluster_state:fail\r\n") != std::string::npos &&
+                pre_info.find("cluster_slots_assigned:0\r\n") != std::string::npos &&
+                pre_info.find("cluster_known_nodes:5\r\n") != std::string::npos &&
+                pre_info.find("cluster_size:0\r\n") != std::string::npos,
+            "pre-init CLUSTER INFO");
+
+    // Init 4 partitions across 5 nodes -> nodes 1..4 are masters, node 5 is a pure backup (slave).
+    require(g0.apply({"G0.INIT_PARTITIONS", "4", "3", "CRC16_16384"}, 1000) == "+OK\r\n",
+            "init 4 partitions on 5 nodes");
+    auto nodes_text = unwrap_bulk(g0.cluster_nodes_resp(1));
+    require(nodes_text.find(Group0State::cluster_node_hex_id(1) +
+                            " 10.70.0.1:17011@18011 myself,master - 0 1000 " +
+                            std::to_string(g0.topology_epoch) + " connected 0-4095\n") !=
+                std::string::npos,
+            "node 1 CLUSTER NODES line with myself,master and slot range");
+    require(nodes_text.find(Group0State::cluster_node_hex_id(2) +
+                            " 10.70.0.2:17012@18012 master - 0 1000 " +
+                            std::to_string(g0.topology_epoch) + " connected 4096-8191\n") !=
+                std::string::npos,
+            "node 2 CLUSTER NODES line");
+    // Node 5 is a pure slave; find the primary of the first partition it replicates.
+    int expected_master_for_5 = 0;
+    for (const auto& p : g0.partitions) {
+        if (std::find(p.replicas.begin(), p.replicas.end(), 5) != p.replicas.end()) {
+            expected_master_for_5 = p.primary_node;
+            break;
+        }
+    }
+    require(expected_master_for_5 > 0, "node 5 replicates at least one partition");
+    require(nodes_text.find(Group0State::cluster_node_hex_id(5) +
+                            " 10.70.0.5:17015@18015 slave " +
+                            Group0State::cluster_node_hex_id(expected_master_for_5) +
+                            " 0 1000 " + std::to_string(g0.topology_epoch) + " connected\n") !=
+                std::string::npos,
+            "node 5 CLUSTER NODES line as slave with master hex40");
+
+    // Verify cport fallback (client_port + 10000) when repl_port == 0.
+    g0.nodes.at(5).repl_port = 0;
+    auto fallback_text = unwrap_bulk(g0.cluster_nodes_resp(5));
+    require(fallback_text.find("10.70.0.5:17015@27015 myself,slave ") != std::string::npos,
+            "cport falls back to client_port + 10000 when repl_port == 0");
+    g0.nodes.at(5).repl_port = 18015;
+
+    // Healthy CLUSTER INFO.
+    auto ok_info = unwrap_bulk(g0.cluster_info_resp());
+    require(ok_info.find("cluster_state:ok\r\n") != std::string::npos &&
+                ok_info.find("cluster_slots_assigned:16384\r\n") != std::string::npos &&
+                ok_info.find("cluster_slots_ok:16384\r\n") != std::string::npos &&
+                ok_info.find("cluster_slots_pfail:0\r\n") != std::string::npos &&
+                ok_info.find("cluster_slots_fail:0\r\n") != std::string::npos &&
+                ok_info.find("cluster_known_nodes:5\r\n") != std::string::npos &&
+                ok_info.find("cluster_size:4\r\n") != std::string::npos &&
+                ok_info.find("cluster_current_epoch:" + std::to_string(g0.topology_epoch) + "\r\n") !=
+                    std::string::npos &&
+                ok_info.find("cluster_my_epoch:" + std::to_string(g0.topology_epoch) + "\r\n") !=
+                    std::string::npos,
+            "healthy CLUSTER INFO fields");
+
+    // Mark master node 2 dead -> CLUSTER NODES has master,fail + disconnected, CLUSTER INFO is fail.
+    g0.nodes.at(2).alive = false;
+    auto fail_nodes = unwrap_bulk(g0.cluster_nodes_resp(1));
+    require(fail_nodes.find(Group0State::cluster_node_hex_id(2) +
+                            " 10.70.0.2:17012@18012 master,fail - 0 1000 " +
+                            std::to_string(g0.topology_epoch) + " disconnected 4096-8191\n") !=
+                std::string::npos,
+            "dead master emits master,fail and disconnected");
+    auto fail_info = unwrap_bulk(g0.cluster_info_resp());
+    require(fail_info.find("cluster_state:fail\r\n") != std::string::npos &&
+                fail_info.find("cluster_slots_assigned:16384\r\n") != std::string::npos &&
+                fail_info.find("cluster_slots_ok:12288\r\n") != std::string::npos &&
+                fail_info.find("cluster_slots_fail:4096\r\n") != std::string::npos,
+            "degraded CLUSTER INFO reports fail and exact failed slot count");
+
+    // Verify G0.CLUSTER_NODES and G0.CLUSTER_INFO commands via apply().
+    require(g0.apply({"G0.CLUSTER_NODES", "1"}, 1000) == g0.cluster_nodes_resp(1),
+            "G0.CLUSTER_NODES via apply");
+    require(g0.apply({"G0.CLUSTER_INFO"}, 1000) == g0.cluster_info_resp(),
+            "G0.CLUSTER_INFO via apply");
+
+    // Verify single-slot range formatting (start == end) without hyphen.
+    Group0State g0_single(SlotScheme::crc16_16384, 500, 3000);
+    require(g0_single.apply({"G0.REGISTER", "1", "127.0.0.1", "17011", "18011", "1"}, 100) ==
+                "+OK\r\n",
+            "register single-slot node");
+    require(g0_single.apply({"G0.INIT_PARTITIONS", "16384", "1", "CRC16_16384"}, 100) == "+OK\r\n",
+            "init 16384 single-slot partitions");
+    auto single_nodes = unwrap_bulk(g0_single.cluster_nodes_resp(1));
+    require(single_nodes.find(" connected 0 1 2 ") != std::string::npos &&
+                single_nodes.find(" 16383\n") != std::string::npos &&
+                single_nodes.find("0-0") == std::string::npos,
+            "single-slot partitions emit bare slot numbers without hyphen");
+}
+
+void check_group0_autonomous_failover() {
+    Group0State g0(SlotScheme::crc16_16384, 500, 3000);
+
+    // Node 1 registered at t=0 (last_heartbeat_ms == 0); nodes 2..4 registered at t=1000.
+    require(g0.apply({"G0.REGISTER", "1", "10.80.0.1", "17011", "18011", "2"}, 0) == "+OK\r\n",
+            "register node 1 at t=0");
+    for (int id = 2; id <= 4; ++id) {
+        require(g0.apply({"G0.REGISTER", std::to_string(id),
+                          "10.80.0." + std::to_string(id),
+                          std::to_string(17010 + id),
+                          std::to_string(18010 + id), "2"},
+                         1000) == "+OK\r\n",
+                "register node at t=1000");
+    }
+
+    // G0.SWEEP_DEAD treats last_heartbeat_ms == 0 as alive, marks nodes 2..4 dead at t=10000.
+    require(g0.apply({"G0.SWEEP_DEAD", "10000"}, 10000) == ":3\r\n",
+            "sweep marks 3 timed-out nodes dead");
+    require(g0.nodes.at(1).alive, "node with last_heartbeat_ms==0 stays alive");
+    require(!g0.nodes.at(2).alive && !g0.nodes.at(3).alive && !g0.nodes.at(4).alive,
+            "timed-out nodes marked dead");
+    require(g0.apply({"G0.SWEEP_DEAD", "10000"}, 10000) == ":0\r\n",
+            "repeated sweep marks 0 newly dead nodes");
+
+    // Revive all nodes at t=10000 and initialize 4 partitions with RF=3.
+    for (int id = 1; id <= 4; ++id)
+        require(g0.apply({"G0.HEARTBEAT", std::to_string(id)}, 10000) == "+OK\r\n",
+                "heartbeat revive");
+    require(g0.apply({"G0.INIT_PARTITIONS", "4", "3", "CRC16_16384"}, 10000) == "+OK\r\n",
+            "init 4 partitions for failover test");
+
+    // Exact boundary: elapsed == heartbeat_timeout_ms (3000) is NOT dead.
+    require(g0.apply({"G0.SWEEP_DEAD", "13000"}, 13000) == ":0\r\n",
+            "exact heartbeat_timeout_ms boundary does not mark dead");
+
+    // Partition 0 primary is node 1. Renew lease until 15000.
+    const uint64_t p0_epoch = g0.partitions[0].epoch;
+    require(g0.partitions[0].primary_node == 1, "partition 0 primary is node 1");
+    require(g0.apply({"G0.RENEW_LEASE", "0", "1", std::to_string(p0_epoch), "5000"}, 10000) ==
+                ":15000\r\n",
+            "renew partition 0 lease until 15000");
+
+    // Put ISR in reverse order {1, 4, 2} to verify pick_failover_target picks lowest ID (2).
+    require(g0.apply({"G0.ADD_REPLICA", "0", "4"}, 11000) == "+OK\r\n", "ensure node 4 replica");
+    require(g0.apply({"G0.ADD_REPLICA", "0", "2"}, 11000) == "+OK\r\n", "ensure node 2 replica");
+    require(g0.apply({"G0.SET_ISR", "0", "1", "4", "2"}, 11000) == "+OK\r\n",
+            "set ISR in non-sorted order {1, 4, 2}");
+
+    // Heartbeat nodes 2, 3, 4 at t=12500 while node 1 stays stuck at t=10000.
+    for (int id = 2; id <= 4; ++id)
+        require(g0.apply({"G0.HEARTBEAT", std::to_string(id)}, 12500) == "+OK\r\n",
+                "heartbeat healthy peers");
+
+    // Before G0.SWEEP_DEAD: at t=13001 node 1 is timed out, but lease is active until 15000.
+    require(g0.stale_primaries_for_failover(14999).empty(),
+            "lease-active primary must not be returned by stale_primaries_for_failover");
+
+    // At t=15000 (lease expired): stale_primaries_for_failover detects node 1 even before sweep!
+    auto stale_pre_sweep = g0.stale_primaries_for_failover(15000);
+    require(stale_pre_sweep.size() == 1 && stale_pre_sweep[0] == 0,
+            "stale_primaries_for_failover detects timed-out primary once lease expires");
+
+    // Sweep dead at t=13001 marks node 1 dead.
+    require(g0.apply({"G0.SWEEP_DEAD", "13001"}, 13001) == ":1\r\n", "sweep marks node 1 dead");
+    require(!g0.nodes.at(1).alive, "node 1 is dead");
+
+    // Still protected while lease active (t=14999), eligible at t=15000.
+    require(g0.stale_primaries_for_failover(14999).empty(),
+            "dead primary still fenced by active lease at t=14999");
+    auto stale = g0.stale_primaries_for_failover(15000);
+    require(stale.size() == 1 && stale[0] == 0,
+            "dead primary eligible for failover at t=15000");
+
+    // pick_failover_target deterministically picks lowest alive ISR ID (2 < 4).
+    require(g0.pick_failover_target(0) == 2, "pick_failover_target chooses lowest alive ISR ID");
+    require(g0.pick_failover_target(999) == 0, "out-of-range pid returns 0");
+
+    // If all other ISR members of partition 0 are also dead, no failover target exists for pid 0.
+    g0.nodes.at(2).alive = false;
+    g0.nodes.at(4).alive = false;
+    require(g0.pick_failover_target(0) == 0, "no alive ISR target returns 0");
+    auto stale_no_backup = g0.stale_primaries_for_failover(15000);
+    require(std::find(stale_no_backup.begin(), stale_no_backup.end(), 0u) == stale_no_backup.end(),
+            "partition with no alive ISR backup excluded from stale_primaries_for_failover");
+    g0.nodes.at(2).alive = true;
+    g0.nodes.at(4).alive = true;
+
+    // Execute autonomous failover to picked target.
+    int target = g0.pick_failover_target(0);
+    require(target == 2, "re-verified target is 2");
+    require(g0.apply({"G0.FAILOVER", "0", std::to_string(target)}, 15000) ==
+                ":" + std::to_string(p0_epoch + 1) + "\r\n",
+            "autonomous failover promotes target");
+    require(g0.partitions[0].primary_node == 2, "node 2 is new primary");
+    require(g0.stale_primaries_for_failover(15000).empty(),
+            "no stale primaries remain after failover");
+}
+
+void check_group0_dynamic_scaling_n_nodes() {
+    // 1. 8-node declustered placement (56 partitions, RF=3 across 8 nodes x 4 cores).
+    Group0State g8(SlotScheme::crc16_16384, 500, 3000);
+    for (int id = 1; id <= 8; ++id) {
+        require(g8.apply({"G0.REGISTER", std::to_string(id),
+                          "10.90.0." + std::to_string(id),
+                          std::to_string(17010 + id),
+                          std::to_string(18010 + id), "4"},
+                         1000) == "+OK\r\n",
+                "register 8-node cluster member");
+    }
+    require(g8.apply({"G0.INIT_PARTITIONS", "56", "3", "CRC16_16384"}, 1000) == "+OK\r\n",
+            "init 56 partitions on 8 nodes");
+    std::map<int, uint32_t> prim8, rep8;
+    std::map<int, std::map<int, uint32_t>> pair8;
+    for (const auto& p : g8.partitions) {
+        require(p.replicas.size() == 3, "RF=3 on 8-node cluster");
+        ++prim8[p.primary_node];
+        for (int r : p.replicas) {
+            ++rep8[r];
+            if (r != p.primary_node)
+                ++pair8[p.primary_node][r];
+        }
+    }
+    for (int id = 1; id <= 8; ++id) {
+        require(prim8[id] == 7, "8-node exact primary balance (7 each)");
+        require(rep8[id] == 21, "8-node exact replica balance (21 each)");
+        for (int peer = 1; peer <= 8; ++peer) {
+            if (peer != id)
+                require(pair8[id][peer] == 2,
+                        "8-node declustered spread (2 backups per peer pair)");
+        }
+    }
+
+    // 2. Dynamic scaling lifecycle: 3-node cluster -> add data-only node #4 and #16.
+    Group0State g0(SlotScheme::crc16_16384, 500, 3000);
+    for (int id = 1; id <= 3; ++id) {
+        require(g0.apply({"G0.REGISTER", std::to_string(id),
+                          "10.91.0." + std::to_string(id),
+                          std::to_string(17010 + id),
+                          std::to_string(18010 + id), "4"},
+                         1000) == "+OK\r\n",
+                "register initial 3 nodes");
+    }
+    require(g0.apply({"G0.INIT_PARTITIONS", "6", "3", "CRC16_16384"}, 1000) == "+OK\r\n",
+            "init 6 partitions on 3 nodes");
+
+    // Dynamically register data-only node #4 and node #16 (no 3-node limit).
+    require(g0.apply({"G0.REGISTER", "4", "10.91.0.4", "17014", "18014", "4"}, 2000) == "+OK\r\n",
+            "register data-only node #4");
+    require(g0.apply({"G0.REGISTER", "16", "10.91.0.16", "17026", "18026", "4"}, 2000) == "+OK\r\n",
+            "register data-only node #16");
+
+    // G0.ADD_REPLICA adds node 4 to replicas (NOT ISR), idempotent, bumps topology_epoch.
+    const uint64_t ep_before_add = g0.topology_epoch;
+    require(g0.apply({"G0.ADD_REPLICA", "0", "999"}, 2100).starts_with("-ERR"),
+            "reject unregistered node in G0.ADD_REPLICA");
+    require(g0.apply({"G0.ADD_REPLICA", "0", "4"}, 2100) == "+OK\r\n",
+            "G0.ADD_REPLICA adds node 4");
+    require(g0.topology_epoch == ep_before_add + 1, "G0.ADD_REPLICA increments topology_epoch");
+    require(g0.partitions[0].replicas.size() == 4 &&
+                std::find(g0.partitions[0].replicas.begin(), g0.partitions[0].replicas.end(), 4) !=
+                    g0.partitions[0].replicas.end(),
+            "node 4 added to replicas");
+    require(g0.partitions[0].isr.size() == 3 &&
+                std::find(g0.partitions[0].isr.begin(), g0.partitions[0].isr.end(), 4) ==
+                    g0.partitions[0].isr.end(),
+            "G0.ADD_REPLICA does NOT add node 4 to ISR");
+    require(g0.apply({"G0.ADD_REPLICA", "0", "4"}, 2100) == "+OK\r\n",
+            "G0.ADD_REPLICA is idempotent");
+    require(g0.partitions[0].replicas.size() == 4, "no duplicate replica on repeat ADD_REPLICA");
+
+    // G0.JOIN_ISR after catch-up.
+    require(g0.apply({"G0.JOIN_ISR", "1", "4"}, 2200).starts_with("-ERR"),
+            "G0.JOIN_ISR rejects non-replica");
+    const uint64_t ep_before_join = g0.topology_epoch;
+    require(g0.apply({"G0.JOIN_ISR", "0", "4"}, 2200) == "+OK\r\n",
+            "G0.JOIN_ISR adds caught-up node 4 to ISR");
+    require(g0.topology_epoch == ep_before_join + 1, "G0.JOIN_ISR increments topology_epoch");
+    require(g0.partitions[0].isr.size() == 4 &&
+                std::find(g0.partitions[0].isr.begin(), g0.partitions[0].isr.end(), 4) !=
+                    g0.partitions[0].isr.end(),
+            "node 4 present in ISR");
+    require(g0.apply({"G0.JOIN_ISR", "0", "4"}, 2200) == "+OK\r\n",
+            "G0.JOIN_ISR is idempotent");
+    require(g0.partitions[0].isr.size() == 4, "no duplicate ISR entry");
+
+    // G0.REBALANCE moves primary of partition 0 to node 4 core 2.
+    const uint64_t p0_ep = g0.partitions[0].epoch;
+    require(g0.apply({"G0.REBALANCE", "0", "4", "2"}, 2300) ==
+                ":" + std::to_string(p0_ep + 1) + "\r\n",
+            "G0.REBALANCE to node 4 core 2");
+    require(g0.partitions[0].primary_node == 4 && g0.partitions[0].owner_core == 2,
+            "node 4 is now primary of partition 0");
+
+    // G0.REMOVE_REPLICA rejects primary, removes old backup cleanly from replicas & ISR.
+    require(g0.apply({"G0.REMOVE_REPLICA", "0", "4"}, 2400) == "-ERR cannot remove primary\r\n",
+            "G0.REMOVE_REPLICA rejects primary");
+    const uint64_t ep_before_rm = g0.topology_epoch;
+    require(g0.apply({"G0.REMOVE_REPLICA", "0", "1"}, 2400) == "+OK\r\n",
+            "G0.REMOVE_REPLICA removes old replica 1");
+    require(g0.topology_epoch == ep_before_rm + 1, "G0.REMOVE_REPLICA increments topology_epoch");
+    require(g0.partitions[0].replicas.size() == 3 &&
+                std::find(g0.partitions[0].replicas.begin(), g0.partitions[0].replicas.end(), 1) ==
+                    g0.partitions[0].replicas.end() &&
+                std::find(g0.partitions[0].isr.begin(), g0.partitions[0].isr.end(), 1) ==
+                    g0.partitions[0].isr.end(),
+            "replica 1 removed from both replicas and ISR");
+
+    // Also add node #16 to partition 1 and verify TWRG0_1 snapshot round-trip with >3 nodes.
+    require(g0.apply({"G0.ADD_REPLICA", "1", "16"}, 2500) == "+OK\r\n",
+            "add node #16 as 4th replica of partition 1");
+    auto snap = g0.snapshot();
+    Group0State restored;
+    restored.restore(snap);
+    require(restored == g0, "TWRG0_1 snapshot preserves dynamic N-node scaling state");
+    require(restored.snapshot() == snap, "re-serialized dynamic N-node snapshot byte-identical");
+}
+
 } // namespace
 
 int main() {
@@ -692,6 +1048,9 @@ int main() {
     check_rebalance_parsers();
     check_crc16_16384_slots();
     check_group0_lifecycle();
+    check_group0_redis_cluster_protocol();
+    check_group0_autonomous_failover();
+    check_group0_dynamic_scaling_n_nodes();
     std::cout << "cluster_topology tests passed\n";
     return 0;
 }
