@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-raft-tls:
+    name: Linux (Raft + TLS, Release & ASan+UBSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            pkg-config \
+            libssl-dev \
+            libuv1-dev \
+            libraft-dev \
+            python3-redis \
+            openssl
+
+      - name: Configure & build (Release)
+        run: |
+          cmake -S . -B build-release \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTOWER_RAFT=ON
+          cmake --build build-release -j"$(nproc)" \
+            --target towerd towerctl tower_pb cluster_topology_tests primary_backup_tests reactor_repl_tests repl_transport_test fuzz_smoke
+
+      - name: Test (Release)
+        run: |
+          ctest --test-dir build-release --output-on-failure \
+            -R "^(cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|chaos_linearizability|pb_cluster)$"
+
+      - name: Check fill results
+        run: python3 -B tests/fill_results.py --check
+
+      - name: Configure & build (ASan+UBSan)
+        run: |
+          cmake -S . -B build-asan \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DTOWER_RAFT=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build-asan -j"$(nproc)" \
+            --target towerd towerctl tower_pb cluster_topology_tests primary_backup_tests reactor_repl_tests repl_transport_test fuzz_smoke
+
+      - name: Test (ASan+UBSan)
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          ctest --test-dir build-asan --output-on-failure \
+            -R "^(cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|chaos_linearizability|pb_cluster)$"
+
+  macos:
+    name: macOS (Release)
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure & build (Release)
+        run: |
+          OPENSSL_ARGS=""
+          if command -v brew >/dev/null 2>&1 && brew --prefix openssl@3 >/dev/null 2>&1; then
+            OPENSSL_ARGS="-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)"
+          fi
+          cmake -S . -B build-release \
+            -DCMAKE_BUILD_TYPE=Release \
+            ${OPENSSL_ARGS}
+          cmake --build build-release -j"$(sysctl -n hw.ncpu)" \
+            --target towerd towerctl cluster_topology_tests primary_backup_tests reactor_repl_tests repl_transport_test fuzz_smoke
+
+      - name: Test (Release)
+        run: |
+          ctest --test-dir build-release --output-on-failure \
+            -R "^(cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|chaos_linearizability)$"
