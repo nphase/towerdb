@@ -71,7 +71,6 @@ struct ReactorReplState {
     uint64_t acks_received = 0;
     uint64_t stale_epoch_rejects = 0;
     uint64_t lease_read_rejects = 0;
-    uint64_t repl_pending_replies = 0;
     uint64_t delta_catchups = 0;
 
     ReactorReplState(Engine& db, const ReactorReplConfig& cfg, uint64_t now_ms,
@@ -120,6 +119,14 @@ inline ReplTier resolve_repl_tier(View key, const NamespaceTable* namespaces,
         return ReplTier::async;
     }
     return fallback;
+}
+
+// Returns true if the key's namespace defines a positive default_ttl_ms.
+inline bool has_default_ttl(View key, const NamespaceTable* namespaces) noexcept {
+    if (!namespaces)
+        return false;
+    const auto* policy = namespaces->match(key);
+    return policy && policy->default_ttl_ms > 0;
 }
 
 // Strongest (lowest enum value: durable < periodic < async) tier across all mutations.

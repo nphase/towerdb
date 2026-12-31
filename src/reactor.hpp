@@ -337,6 +337,9 @@ template <class Clock> class BasicReactor {
             auto& w = queue.front();
             if (w.query || w.get || !simple_set(w.args))
                 break;
+            if (joined_mutations && repl_state_ &&
+                repl::has_default_ttl(w.args[1], repl_state_->namespaces))
+                break;
             // The ring cleaner can retire at most four extents per slice.
             // Inside its early work window give it a turn before the next
             // queued SET can consume the remaining foreground headroom.
@@ -480,6 +483,7 @@ template <class Clock> class BasicReactor {
         const auto& a = w.args;
         constexpr auto coverage = Engine::slice_extents * (1 + early_limit);
         if (w.get || w.query || !simple_set(a) ||
+            (repl_state_ && repl::has_default_ttl(a[1], repl_state_->namespaces)) ||
             db.needs_set_space(a[1].size(), a[2].size(), true, scale_reclaim ? coverage : 0))
             return;
         if (cleanup_set.ready || cleanup_set.reading)
@@ -1866,12 +1870,16 @@ template <class Clock> class BasicReactor {
     bool on_repl_ack(const repl::Ack& ack) {
         if (!repl_state_ || ack.partition_id != repl_state_->replica.partition_id())
             return false;
+        const uint64_t cur_epoch = repl_state_->replica.current_epoch();
+        if (ack.epoch == 0 || ack.epoch != cur_epoch) {
+            if (ack.epoch != 0 && ack.epoch < cur_epoch)
+                ++repl_state_->stale_epoch_rejects;
+            return false;
+        }
         const bool accepted = repl_state_->quorum.record_ack(ack);
         if (accepted) {
             ++repl_state_->acks_received;
             flush_repl_replies();
-        } else if (ack.epoch != 0 && ack.epoch < repl_state_->replica.current_epoch()) {
-            ++repl_state_->stale_epoch_rejects;
         }
         return accepted;
     }
@@ -1883,6 +1891,8 @@ template <class Clock> class BasicReactor {
         repl_state_->quorum.set_isr(repl_state_->replica.node_id(), isr);
         if (new_epoch > prev_epoch)
             fail_repl_replies("-TRYAGAIN epoch changed\r\n");
+        else
+            flush_repl_replies();
     }
     void step_down_repl(uint64_t new_epoch) {
         if (!repl_state_)
@@ -2447,7 +2457,8 @@ template <class Clock> class BasicReactor {
         auto before = db.read_ns();
         std::string reply;
         try {
-            if (verified && args.size() == 3) {
+            if (verified && args.size() == 3 &&
+                !(repl_state_ && repl::has_default_ttl(args[1], repl_state_->namespaces))) {
                 db.put_checked({args[1], args[2]}, verified);
                 reply = "+OK\r\n";
             } else {
