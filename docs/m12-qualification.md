@@ -1,4 +1,4 @@
-# M9–M20 Cloud NVMe Qualification & Scale Summary
+# M9–M21 Cloud NVMe Qualification & Scale Summary
 
 This note records the live two-host and three-host Google Cloud SPDK PCIe qualification runs completed across **N2 Local NVMe** (`n2-standard-16` + `n2-standard-8`, compact placement, `us-central1-a`) and **C3 Titanium Local NVMe** (`c3-standard-8-lssd`, `c3-standard-22-lssd`, and 3× `c3-standard-4-lssd` SPDK Raft voters, compact placement, `us-central1-a`), alongside the M9–M14 core integrity, modularization, and Raft cluster verification runs.
 
@@ -126,7 +126,28 @@ Measured across **4 compact-collocated GCE C3 VMs** (`project=towerdb-517911`, `
 - **Open follow-up (`consensus_poll()` dedicated thread):** Under 4-node `libraft` load (`topology_epoch` `82 → 124`), synchronous `forward_to_voter()` RPCs on the `consensus_poll()` thread still caused periodic `TRYAGAIN Group 0 leader election in progress`, and `n3` exited silently (empty stderr). Consequently, `towerctl cluster rebalance 0 4` (`-MOVED` to `n4`) and `SIGKILL` autonomous failover + restart auto-catchup on `n3` were blocked/skipped before spend-cap teardown (~21 m total VM runtime). Moving `consensus_poll()` onto a dedicated thread off the blocking RPC thread is the tracked follow-up.
 - **GCP teardown audit (`project=towerdb-517911`):** Deleted `towerdb-m20-n1..n4` and `towerdb-m20-compact`; `gcloud compute instances list`, `disks list`, and `resource-policies list` all returned `Listed 0 items.`.
 
-## 8. Linux Raft Cluster & Security Verification
+## 8. M21 Four-Host GCE C3 Titanium NVMe Re-Verification (`84e39fc`, Dedicated `raft_thread_`)
+
+Re-verified at `HEAD` = `84e39fc` after moving `libraft` Group 0 `consensus_poll()` onto a dedicated `raft_thread_` (`07f0494`) and landing M21 security, online backup/restore, and deployment features. Passed **100%** with 0 bugs/commits needed across ~8 m total VM runtime (`project=towerdb-517911`, `us-central1-a`, `towerdb-m21-compact` collocated placement: `n1..n3` as `c3-standard-4-lssd` with `/dev/nvme1n1` mounted at `/mnt/nvme` + `n4` as `c3-standard-4`, Ubuntu 24.04 LTS, GCC 13.3.0, `libraft 0.22.0`, `libuv 1.48.0`).
+
+- **Build (`-DCMAKE_BUILD_TYPE=Release -DTOWER_RAFT=ON`):** Confirmed `TOWER_LEGACY_PROTOTYPES:BOOL=OFF`, `TOWER_RAFT:BOOL=ON`, **0 compiler warnings** for `towerd` and `towerctl` across all 4 VMs (~1 m 25 s–1 m 45 s).
+- **M21 Linux CTest (`n4`, Ubuntu 24.04 / OpenSSL 3):** **4/4 passed (0 failed)** in `4.98 s` — `graceful_handoff` (`2.25 s`), `ops_ctl` (`1.87 s`), `security_backup` (`0.78 s`), and `deploy_validate` (`0.07 s`).
+
+### Live Four-Host C3 Titanium NVMe Measurements (`O_DIRECT` + Inter-VM TLS 1.3 mTLS)
+
+All 4 hosts verified `repl_transport_tls=1` and `repl_connected_peers=3`.
+
+| Check | Measured Result |
+|---|---|
+| 300 durable writes via stock `redis.cluster.RedisCluster` (`n4` → `n1..n3`) | `ok=300/300`, **`tryagain=0`**, `errors=0`, `elapsed=0.475 s`, **p50 = `1.60 ms`**, **p99 = `3.01 ms`**, `READBACK=300/300` |
+| 4th data-only node (`n4`, `node=4`) `add-replica` + `rebalance` | `towerctl cluster add-replica 10.128.0.35 6380 0 4` → `OK`, automatic `TWRLIVE1` bootstrap + `G0.JOIN_ISR` → `part 0 isr=[1,2,3,4]`; `towerctl cluster rebalance 10.128.0.35 6380 0 4` → `rebalance part=0 primary=4:0 epoch=6` in **`5 ms`**; `n1` returned `-MOVED 3077 10.128.0.38:6380`; `redis-py` `RedisCluster` read `101/101` existing p0 keys and direct `n4` read `101/101` existing + `20/20` newly written p0 keys |
+| Online backup across GCE hosts (`n4` → `n1`) | `towerctl backup 10.128.0.35 6380 /tmp/n1.bak` → `backup ok frames=3 bytes=13447` in **`9 ms`** |
+| Live multi-host `SIGKILL` autonomous failover (`part 2`, primary `n3`) | `pkill -9 -x towerd` on `n3` (no manual `G0.FAILOVER`) → `part 2` autonomously promoted `primary=1:1 epoch=6 isr=[1,2]` in **`2,148 ms` (`2.15 s`)**; wrote 50 post-kill durable keys to `part 2`; verified **`PRE_KILL_P2=97/97`** + **`POST_KILL_P2=50/50`** (**`147/147`**, 100% key survival) |
+| `WatermarkFile` restart auto-catchup + ISR re-admission (`n3`) | Restarted `towerd` on `n3` → auto-caught up and re-admitted to `part 2 isr=[1,2,3]` in **`2,937 ms` (`2.94 s`)**; final `INFO replication` parity: `n1`, `n2`, `n3` all at exact **`keys=370`** (`reactor_0=121, reactor_1=102, reactor_2=147`; `n1` p2 `repl_last_lsn=147, repl_durable_lsn=147, repl_committed_lsn=147`), `n4` at `keys=121` (`reactor_0=121`) |
+
+- **GCP teardown audit (`project=towerdb-517911`):** Deleted `towerdb-m21-n1..n4` and placement policy `towerdb-m21-compact` (`us-central1`); `gcloud compute instances list`, `disks list`, and `resource-policies list` all returned `Listed 0 items.`.
+
+## 9. Linux Raft Cluster & Security Verification
 
 Built and verified on Ubuntu 24.04 (`GCC 13.3`, `-DTOWER_SPDK=ON -DTOWER_RAFT=ON -DTOWER_ARCHIVE_TESTS=OFF`):
 - `engine_tests`, `async_mget_tests`, `read_path_tests`, `reactor_tests`, `crash_tests`, `ring_churn`, `cluster_topology_tests` — all passed.

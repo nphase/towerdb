@@ -18,11 +18,11 @@ redis-cli -p 6380 INCR impressions:42
 redis-cli -p 6380 INFO
 ```
 
-The default listener binds only IPv4 loopback. Optional TOWER_PASSWORD enables AUTH with a password or default username plus password. Private clients can use [HAProxy](network.md) or the [native mutual TLS listener](native-tls.md). Both examples require a client certificate and AUTH. Neither gives clients separate ACLs. Keep it on a trusted host. SIGTERM and SIGINT drain admitted worker jobs and commit buffered data. Startup locks each file. A device error immediately fences the process.
+The default listener binds only IPv4 loopback. Optional `TOWER_PASSWORD` enables single-password `AUTH`, and `[acl.<username>]` entries in `--config` enable per-namespace ACLs with 2-argument `AUTH <user> <pass>`. Private clients can use [HAProxy](network.md) or the [native mutual TLS listener](native-tls.md), which supports zero-downtime certificate hot-reload via `SIGHUP` or `TOWER.TLS.RELOAD`. Keep it on a trusted host. `SIGTERM` and `SIGINT` drain admitted worker jobs and commit buffered data. Startup locks each file. A device error immediately fences the process.
 
 ## Shutdown signals
 
-The native server blocks SIGINT and SIGTERM before starting its workers. One additional thread sleeps in sigwait and sets the shared stop flag in ordinary thread context. Startup errors wake that waiter with a thread-directed signal so an invalid configuration can still exit. The waiter needs no dedicated CPU. Seastar keeps its own reactor signal handling.
+The native server blocks `SIGINT`, `SIGTERM`, and `SIGHUP` before starting its workers. One additional thread sleeps in `sigwait`: `SIGINT`/`SIGTERM` sets the shared stop flag in ordinary thread context, and `SIGHUP` sets the TLS certificate reload flag so the server atomically reloads `TOWER_SERVER_PEM` / `TOWER_CLIENT_CA` without dropping active connections. Startup errors wake that waiter with a thread-directed signal so an invalid configuration can still exit. The waiter needs no dedicated CPU. Seastar keeps its own reactor signal handling.
 
 An idle native worker server can take a poll interval (up to 100 ms) to notice the flag. Draining admitted work and committing pending writes can take longer. In `--cluster-mode`, `SIGTERM`/`SIGINT` also invokes `ClusterCoordinator::drain_primary_roles()` (up to 800 ms) to stop primary lease renewals and proactively hand off locally owned primary partitions via `G0.REBALANCE` to alive ISR backups before calling `consensus_close()` to tear down `libraft` cleanly (verified in [tests/graceful_handoff.py](../tests/graceful_handoff.py)). Wait for a clean exit before reusing a data directory or namespace. A graceful stop commits buffered changes. Buffered acknowledgments still have no power-loss guarantee.
 
@@ -441,12 +441,28 @@ durability = "async"
 default_ttl = "7d"
 ```
 
-- **Section format:** `[namespace.<name>]`, where `<name>` is 1–64 characters starting with `[A-Za-z0-9_]` followed by `[A-Za-z0-9_-]`. Full-line and inline `#` comments, double-quoted strings, and single-quoted strings are supported.
-- **Keys:**
+- **Section format:** `[namespace.<name>]` or `[acl.<username>]`, where `<name>` / `<username>` is 1–64 characters starting with `[A-Za-z0-9_]` followed by `[A-Za-z0-9_-]`. Full-line and inline `#` comments, double-quoted strings, and single-quoted strings are supported.
+- **Namespace keys (`[namespace.<name>]`):**
   - `durability`: quoted string in `{"durable", "periodic", "async"}` (default `"durable"`).
   - `flush_interval_ms`: positive 64-bit integer without leading zeros (default `0`).
   - `default_ttl`: quoted positive duration ending with `ms`, `s`, `m`, `h`, or `d` (default `0`, no expiry).
-- **Strict validation:** Unknown keys, malformed or non-`namespace.` section headers, duplicate namespaces or keys, unquoted strings, leading-zero/non-positive integers, and duration overflows fail startup with `std::invalid_argument` including the 1-based line number.
+- **Per-namespace ACLs (`[acl.<username>]`):**
+  ```toml
+  [acl.reader]
+  password = "reader-secret"
+  namespaces = ["profiles", "audiences"]
+  permissions = ["read"]
+
+  [acl.admin]
+  password = "admin-secret"
+  namespaces = ["*"]
+  permissions = ["read", "write", "admin"]
+  ```
+  - `password` (required): non-empty quoted string.
+  - `namespaces` (optional, default `["*"]`): non-empty string array of allowed `<ns>:` key prefixes or `"*"` for all namespaces.
+  - `permissions` (alias `commands`, optional, default `["read"]`): non-empty string array containing any combination of `"read"`, `"write"`, and `"admin"`.
+  - When `[acl.<username>]` entries are configured, clients authenticate via 2-argument `AUTH <user> <pass>` (legacy 1-argument `AUTH <pass>` remains supported when `TOWER_PASSWORD` is set). Unauthenticated commands return `-NOAUTH Authentication required.`; commands lacking the required permission class or targeting an unauthorized key namespace return `-NOPERM this user has no permissions to run this command or access this key`.
+- **Strict validation:** Unknown keys, malformed section headers, duplicate namespaces/users/keys, ACL users missing `password`, unquoted strings, leading-zero/non-positive integers, and duration overflows fail startup with `std::invalid_argument` including the 1-based line number.
 - **Key prefix matching:** Keys match `<name>:` (the substring strictly before the first `:`, e.g., `frequency_caps:user42` matches `frequency_caps`; `profiles` without `:` or `:profiles` with an empty prefix do not match).
 - **Automatic `default_ttl` application:** When a matched namespace defines `default_ttl`, `SET` applies it automatically whenever no explicit `EX`, `PX`, or `KEEPTTL` is provided (on `--reactor` paths, plain 3-argument `SET` expands to `PX <default_ttl_ms>` before routing so grouped/probed `simple_set` fast paths preserve the TTL). `INCRLIMIT` and `CAS` (with `expected_version = 0`) also apply `default_ttl` on key creation when no explicit `EX`/`PX` is given.
 - **Telemetry:** `INFO` always includes `namespaces:<N>` followed by one line per configured namespace:
@@ -632,7 +648,7 @@ When `--cluster-mode` is active, `INFO` appends a `# Cluster` section:
 | `cluster_partitions` | Number of initialized partitions in `Group0State`. |
 | `cluster_slot_scheme` | Active slot scheme (`crc16_16384` or `hash65536`). |
 
-### Operational tooling (`towerctl cluster`, Prometheus `/metrics`, CI & fuzzing)
+### Operational tooling (`towerctl`, TLS hot-reload, online backup/restore, Prometheus `/metrics`, `deploy/` kit, CI & fuzzing)
 
 - **Cluster admin CLI (`towerctl cluster`, [src/cluster_admin.hpp](../src/cluster_admin.hpp), [tools/ctl.cpp](../tools/ctl.cpp)):** Manages live `towerd --cluster-mode` topologies over plain TCP or TLS 1.3 mTLS (`--tls CA CERT KEY`) + `AUTH` (`--password PASS` or `TOWER_PASSWORD`):
   ```sh
@@ -644,6 +660,13 @@ When `--cluster-mode` is active, `INFO` appends a `# Cluster` section:
   ./build/towerctl cluster drain HOST PORT NODE_ID
   ```
   `drain` discovers every partition where `NODE_ID` is primary via `G0.TOPOLOGY` and hands each off via `G0.REBALANCE` to its lowest-ID alive ISR backup (aborting if any partition has no eligible alive ISR backup).
+- **Zero-downtime TLS certificate hot-reload (`SIGHUP` & `TOWER.TLS.RELOAD`):** When running with `--mtls-bind`, sending `SIGHUP` (`systemctl reload towerd`) or issuing `TOWER.TLS.RELOAD` (requires `admin` permission when ACLs are configured) builds a fresh OpenSSL `SSL_CTX` from `TOWER_SERVER_PEM` and `TOWER_CLIENT_CA` and swaps it atomically for subsequent handshakes without dropping established connections (verified in [tests/security_backup.py](../tests/security_backup.py)).
+- **Online backup & restore (`TOWER.BACKUP.EXPORT` / `TOWER.BACKUP.IMPORT`, `towerctl backup` / `restore`):** Requires `--reactor` mode (and `admin` permission when ACLs are active). `TOWER.BACKUP.EXPORT` streams live, non-expired records from every shard as checksummed `TWRLIVE1` frames; `TOWER.BACKUP.IMPORT <frame>` validates and restores a frame into the target shards. `towerctl` wraps both commands into an fsync'd `TWRBAK01` archive file over TCP or TLS 1.3 mTLS with optional `--user` / `--password`:
+  ```sh
+  ./build/towerctl backup [--tls CA CERT KEY] [--user USER] [--password PASS] HOST PORT OUT_FILE
+  ./build/towerctl restore [--tls CA CERT KEY] [--user USER] [--password PASS] HOST PORT IN_FILE
+  ```
+  Verified in [tests/security_backup.py](../tests/security_backup.py) (`security_backup`) and across live GCE hosts (`9 ms`).
 - **Prometheus exporter ([tools/metrics_exporter.py](../tools/metrics_exporter.py)):** Zero-dependency Python 3 stdlib exporter scraping `INFO` and `CLUSTER INFO` over TCP or TLS 1.3 mTLS:
   ```sh
   python3 -B tools/metrics_exporter.py --targets 10.128.0.31:6380,10.128.0.32:6380 --listen 127.0.0.1:9121
@@ -651,7 +674,8 @@ When `--cluster-mode` is active, `INFO` appends a `# Cluster` section:
   python3 -B tools/metrics_exporter.py --targets 127.0.0.1:6380 --once
   ```
   Serves `/metrics` and `/healthz`, exporting `towerdb_up`, `towerdb_repl_epoch`, `towerdb_repl_lsn`, `towerdb_repl_connected_peers`, `towerdb_storage_pages_read_total`, `towerdb_storage_pages_written_total`, `towerdb_cache_hits_total`, `towerdb_cache_misses_total`, `towerdb_keys_total`, and cluster gauges (`towerdb_cluster_state`, `towerdb_cluster_epoch`, `towerdb_cluster_known_nodes`, `towerdb_cluster_slots_assigned`, `towerdb_cluster_slots_ok`). Supports `--password`, `--timeout`, `--tls-ca`, `--tls-cert`, and `--tls-key`. Covered with `towerctl cluster` in [tests/ops_ctl.py](../tests/ops_ctl.py) (`ops_ctl`).
-- **Build gating (`TOWER_LEGACY_PROTOTYPES`):** When building with `-DTOWER_RAFT=ON`, set `-DTOWER_LEGACY_PROTOTYPES=OFF` (default `ON`) to skip building the standalone `tower_cluster` and `tower_pb` prototype binaries and compile only unified `towerd` + `towerctl`.
+- **Production deployment, packaging & monitoring kit ([Dockerfile](../Dockerfile), [deploy/](../deploy/README.md)):** Multi-stage `Dockerfile` building `towerd` + `towerctl` (`-DTOWER_RAFT=ON -DTOWER_LEGACY_PROTOTYPES=OFF`) alongside turnkey manifests: [deploy/docker-compose.cluster.yml](../deploy/docker-compose.cluster.yml) (3 Group 0 voters + 1 data-only node + `metrics_exporter.py` + Prometheus + Grafana), [deploy/grafana-dashboard.json](../deploy/grafana-dashboard.json), [deploy/prometheus.yml](../deploy/prometheus.yml), [deploy/towerd.service](../deploy/towerd.service) (`systemd` unit with `SIGHUP` TLS reload and `SIGTERM` graceful handoff), and [deploy/k8s-statefulset.yaml](../deploy/k8s-statefulset.yaml) (3-replica Kubernetes `StatefulSet` with sidecar Prometheus exporter). Validated in [tests/deploy_validate.py](../tests/deploy_validate.py) (`deploy_validate`).
+- **Build gating (`TOWER_LEGACY_PROTOTYPES`):** Defaults to `OFF` as of M21 so `-DTOWER_RAFT=ON` builds compile only unified `towerd` + `towerctl`. Pass `-DTOWER_LEGACY_PROTOTYPES=ON` to also build the standalone `tower_cluster` and `tower_pb` prototype binaries.
 - **CI & fuzzing:** [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs Ubuntu 24.04 (`-DTOWER_RAFT=ON`, Release + ASan+UBSan, plus `tests/fill_results.py --check`) and macOS 14 (Release). [tests/fuzz/](../tests/fuzz/README.md) provides `libFuzzer` targets (`fuzz_resp.cpp`, `fuzz_wire.cpp`, `fuzz_watermark.cpp`) and the deterministic `fuzz_smoke` CTest target (3,000+ inputs in < 2 s).
 
 ## Testing

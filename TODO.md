@@ -1,8 +1,8 @@
 # TowerDB engineering tasks
 
-See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **M9–M20 consolidation, qualification & clustering**) and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
+See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **M9–M21 consolidation, qualification & clustering**) and the [validation register](docs/validation.md) for what has been tested. The [Redpanda review](docs/redpanda.md) explains the performance experiments.
 
-## Consolidation, qualification & clustering milestones (M9–M20)
+## Consolidation, qualification & clustering milestones (M9–M21)
 
 ### M9 — Core engine integrity & anomaly closure
 - [x] Reject checksum-valid deletion records, changed expiry flags and changed size classes at live index positions (`src/engine.cpp`: `decode_indexed`, `Engine::load`, `Engine::inspect_get`, `Engine::reclaim`, `Engine::visit_committed`). Covered GET, MGET (sync + async, whole-page + sector), two-bank checkpoint copying and ring cleanup before publication, including packed records and cold reopen (`tests/engine.cpp`, `tests/async_mget.cpp`).
@@ -68,7 +68,13 @@ See the [roadmap](docs/roadmap.md) for milestones (M0–M8 alpha exploration, **
 - [x] Added `towerctl cluster status|add-replica|remove-replica|rebalance|failover|drain` (`src/cluster_admin.hpp`, `tools/ctl.cpp`) and zero-dependency Prometheus `/metrics` exporter (`tools/metrics_exporter.py`), verified by `tests/ops_ctl.py` (`ops_ctl`).
 - [x] Added GitHub Actions CI (`.github/workflows/ci.yml`: Linux Raft+TLS Release & ASan+UBSan, macOS Release), `tests/fuzz/` (`fuzz_resp.cpp`, `fuzz_wire.cpp`, `fuzz_watermark.cpp`, deterministic CTest `fuzz_smoke`), and `TOWER_LEGACY_PROTOTYPES` CMake gating (`bdfca67`).
 - [x] Qualified unified `towerd --cluster-mode` on 4 GCE C3 Titanium NVMe hosts (`--direct --durability durable`, 3-voter `libraft 0.22` Group 0 + inter-VM TLS 1.3 mTLS): 11/11 Linux CTests passed, 1,000 durable `SET`s **p50 1.543 ms / p99 2.594 ms**, 2,000 leader-lease `GET`s **p50 0.243 ms / p99 0.304 ms**, 4th data-only node `TWRLIVE1` bootstrap (`376` keys / `lsn=393`), `tools/metrics_exporter.py --once` verified, `SIGTERM` clean exit in **54 ms**, fixed `libraft` startup deadlock (`e3dfb1c`), and audited full GCP teardown empty (`docs/m12-qualification.md`).
-- [ ] Follow-up: move `consensus_poll()` in `ClusterCoordinator` onto a dedicated thread decoupled from blocking `forward_to_voter()` RPCs to eliminate `TRYAGAIN` election churn under 4+ node `libraft` load, then re-verify live multi-host `towerctl cluster rebalance` and `SIGKILL` failover.
+- [x] Follow-up (completed in M21, `07f0494`): moved `consensus_poll()` in `ClusterCoordinator` onto a dedicated `raft_thread_` decoupled from blocking `forward_to_voter()` RPCs, eliminating `TRYAGAIN` election churn and re-verifying live multi-host `towerctl cluster rebalance` and `SIGKILL` failover on GCE.
+
+### M21 — Production Security, Online Backup/Restore, Deployment Kit & 4-Host GCE C3 Re-Verification
+- [x] Moved `libraft` Group 0 `consensus_poll()` onto dedicated `raft_thread_` (`07f0494`, `src/cluster_coord.hpp`).
+- [x] Added per-namespace ACLs (`[acl.<username>]` in `--config`, 2-arg `AUTH <user> <pass>`, `-NOAUTH`/`-NOPERM`), zero-downtime TLS cert hot-reload (`SIGHUP` + `TOWER.TLS.RELOAD`), online `TOWER.BACKUP.EXPORT`/`IMPORT` + `towerctl backup`/`restore` (`TWRBAK01`/`TWRLIVE1`), and defaulted `TOWER_LEGACY_PROTOTYPES=OFF` (`84e39fc`, verified by `tests/security_backup.py`).
+- [x] Shipped production deployment, packaging & monitoring kit (`79059d5`, `8e9ab76`): multi-stage `Dockerfile`, `deploy/docker-compose.cluster.yml`, `deploy/grafana-dashboard.json`, `deploy/prometheus.yml`, `deploy/towerd.service`, `deploy/k8s-statefulset.yaml`, and `deploy/README.md` (verified by `tests/deploy_validate.py`).
+- [x] Re-verified unified `towerd --cluster-mode` on 4 GCE C3 Titanium NVMe hosts (`84e39fc`, `O_DIRECT` + inter-VM TLS 1.3 mTLS, 0 warnings, 4/4 M21 Linux CTests): 300/300 durable writes with **`tryagain=0`** (**p50 `1.60 ms` / p99 `3.01 ms`**), `towerctl cluster rebalance 0 4` in **`5 ms`** (`redis-py` `-MOVED` cutover), `towerctl backup` in **`9 ms`**, live `SIGKILL` autonomous failover in **`2.15 s`** (`147/147` 100% key survival), `WatermarkFile` restart auto-catchup + ISR re-admission in **`2.94 s`** (`keys=370` exact parity), and empty GCP teardown audit (`docs/m12-qualification.md`).
 
 ## Detailed experiment backlog (M0–M8 carryover)
 
