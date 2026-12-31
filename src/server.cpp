@@ -698,6 +698,64 @@ struct Server {
                 return;
             }
         }
+        if (op == "COMMAND") {
+            struct CmdSpec {
+                const char* name;
+                int64_t arity;
+                const char* flag;
+                int64_t first_key;
+                int64_t last_key;
+                int64_t step;
+            };
+            static constexpr CmdSpec kSpecs[] = {
+                {"get", 2, "readonly", 1, 1, 1},
+                {"set", -3, "write", 1, 1, 1},
+                {"del", -2, "write", 1, -1, 1},
+                {"unlink", -2, "write", 1, -1, 1},
+                {"exists", -2, "readonly", 1, -1, 1},
+                {"mget", -2, "readonly", 1, -1, 1},
+                {"mset", -3, "write", 1, -1, 2},
+                {"msetnx", -3, "write", 1, -1, 2},
+                {"incr", 2, "write", 1, 1, 1},
+                {"decr", 2, "write", 1, 1, 1},
+                {"incrby", 3, "write", 1, 1, 1},
+                {"decrby", 3, "write", 1, 1, 1},
+                {"expire", 3, "write", 1, 1, 1},
+                {"pexpire", 3, "write", 1, 1, 1},
+                {"ttl", 2, "readonly", 1, 1, 1},
+                {"pttl", 2, "readonly", 1, 1, 1},
+                {"incrlimit", -4, "write", 1, 1, 1},
+                {"getmeta", 2, "readonly", 1, 1, 1},
+                {"touchttl", 4, "write", 1, 1, 1},
+                {"cas", -4, "write", 1, 1, 1},
+                {"ping", -1, "fast", 0, 0, 0},
+                {"info", -1, "readonly", 0, 0, 0},
+                {"cluster", -2, "admin", 0, 0, 0},
+                {"readonly", 1, "fast", 0, 0, 0},
+                {"readwrite", 1, "fast", 0, 0, 0},
+                {"command", -1, "readonly", 0, 0, 0},
+            };
+            constexpr size_t kCount = sizeof(kSpecs) / sizeof(kSpecs[0]);
+            if (a.size() >= 2 && upper(a[1]) == "COUNT") {
+                out += integer(static_cast<int64_t>(kCount));
+                return;
+            }
+            if (a.size() >= 2 && upper(a[1]) == "DOCS") {
+                out += client.resp3 ? "%0\r\n" : "*0\r\n";
+                return;
+            }
+            out += "*" + std::to_string(kCount) + "\r\n";
+            for (const auto& s : kSpecs) {
+                out += "*6\r\n";
+                out += bulk(s.name);
+                out += integer(s.arity);
+                out += "*1\r\n+" + std::string(s.flag) + "\r\n";
+                out += integer(s.first_key);
+                out += integer(s.last_key);
+                out += integer(s.step);
+            }
+            return;
+        }
         if (op == "READONLY" && a.size() == 1) {
             readonly_clients.insert(fd);
             out += "+OK\r\n";
