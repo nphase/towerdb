@@ -16,14 +16,18 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -38,6 +42,9 @@ enum class ReplWireType : uint8_t {
     batch = 2,
     ack = 3,
     catchup_req = 4,
+    live_begin = 5,
+    live_chunk = 6,
+    live_end = 7,
 };
 
 struct ReplEndpoint {
@@ -145,6 +152,37 @@ inline std::string encode_repl_catchup_req(uint32_t partition_id, uint64_t epoch
     return encode_repl_wire(ReplWireType::catchup_req, body);
 }
 
+inline std::string encode_repl_live_begin(uint32_t partition_id, uint64_t epoch,
+                                          uint64_t base_lsn) {
+    std::string body;
+    body.reserve(20);
+    detail::append_u32(body, partition_id);
+    detail::append_u64(body, epoch);
+    detail::append_u64(body, base_lsn);
+    return encode_repl_wire(ReplWireType::live_begin, body);
+}
+
+inline std::string encode_repl_live_chunk(uint32_t partition_id, uint64_t epoch,
+                                          uint64_t chunk_seq, View live_frame) {
+    std::string body;
+    body.reserve(20 + live_frame.size());
+    detail::append_u32(body, partition_id);
+    detail::append_u64(body, epoch);
+    detail::append_u64(body, chunk_seq);
+    body.append(live_frame.data(), live_frame.size());
+    return encode_repl_wire(ReplWireType::live_chunk, body);
+}
+
+inline std::string encode_repl_live_end(uint32_t partition_id, uint64_t epoch,
+                                        uint64_t base_lsn) {
+    std::string body;
+    body.reserve(20);
+    detail::append_u32(body, partition_id);
+    detail::append_u64(body, epoch);
+    detail::append_u64(body, base_lsn);
+    return encode_repl_wire(ReplWireType::live_end, body);
+}
+
 // Per-owner lock-free-friendly inbox connecting the ReplTransport I/O thread
 // directly to a pinned BasicReactor owner thread (wakes owner via pipe fd).
 struct ReplOwnerQueue {
@@ -230,7 +268,13 @@ class ReplTransport {
     int self_id_;
     size_t shard_count_;
     ReplEndpoint listen_ep_;
+    mutable std::mutex peers_mu_;
     std::vector<ReplEndpoint> peers_;
+    std::set<int> reconnect_peers_;
+    std::set<int> removed_peers_;
+    std::atomic<bool> peers_dirty_{false};
+    mutable std::mutex conn_mu_;
+    std::vector<int> connected_peers_;
     std::vector<std::shared_ptr<ReplOwnerQueue>> queues_;
     int listen_fd_ = -1;
     int wakeup_[2]{-1, -1};
@@ -359,6 +403,61 @@ class ReplTransport {
             queues_[pid]->push(std::move(ev));
             return;
         }
+        case ReplWireType::live_begin: {
+            if (body.size() != 20)
+                return;
+            const uint32_t pid = detail::take_u32(body);
+            const uint64_t ep = detail::take_u64(body);
+            const uint64_t base_lsn = detail::take_u64(body);
+            if (pid >= shard_count_)
+                return;
+            frames_received.fetch_add(1, std::memory_order_relaxed);
+            ReplInboundEvent ev;
+            ev.from_node = link.peer_id;
+            ev.type = ReplWireType::live_begin;
+            ev.partition_id = pid;
+            ev.epoch = ep;
+            ev.after_lsn = base_lsn;
+            queues_[pid]->push(std::move(ev));
+            return;
+        }
+        case ReplWireType::live_chunk: {
+            if (body.size() < 20)
+                return;
+            const uint32_t pid = detail::take_u32(body);
+            const uint64_t ep = detail::take_u64(body);
+            const uint64_t chunk_seq = detail::take_u64(body);
+            if (pid >= shard_count_)
+                return;
+            frames_received.fetch_add(1, std::memory_order_relaxed);
+            ReplInboundEvent ev;
+            ev.from_node = link.peer_id;
+            ev.type = ReplWireType::live_chunk;
+            ev.partition_id = pid;
+            ev.epoch = ep;
+            ev.after_lsn = chunk_seq;
+            ev.payload.assign(body.data(), body.size());
+            queues_[pid]->push(std::move(ev));
+            return;
+        }
+        case ReplWireType::live_end: {
+            if (body.size() != 20)
+                return;
+            const uint32_t pid = detail::take_u32(body);
+            const uint64_t ep = detail::take_u64(body);
+            const uint64_t base_lsn = detail::take_u64(body);
+            if (pid >= shard_count_)
+                return;
+            frames_received.fetch_add(1, std::memory_order_relaxed);
+            ReplInboundEvent ev;
+            ev.from_node = link.peer_id;
+            ev.type = ReplWireType::live_end;
+            ev.partition_id = pid;
+            ev.epoch = ep;
+            ev.after_lsn = base_lsn;
+            queues_[pid]->push(std::move(ev));
+            return;
+        }
         }
     }
 
@@ -367,7 +466,7 @@ class ReplTransport {
             View hdr(link.in.data(), 5);
             const uint8_t raw_type = detail::take_u8(hdr);
             const uint32_t len = detail::take_u32(hdr);
-            if (raw_type < 1 || raw_type > 4 || len > (64u << 20))
+            if (raw_type < 1 || raw_type > 7 || len > (64u << 20))
                 return false;
             if (link.in.size() < 5u + len)
                 break;
@@ -555,16 +654,59 @@ class ReplTransport {
         return nullptr;
     }
 
+    void sync_connected_peers(const std::map<int, std::unique_ptr<Link>>& outbound,
+                              std::vector<int>& cached) {
+        std::vector<int> cur;
+        cur.reserve(outbound.size());
+        for (const auto& [pid, link] : outbound) {
+            if (link && link->ready)
+                cur.push_back(pid);
+        }
+        if (cur != cached) {
+            cached = cur;
+            std::lock_guard lock(conn_mu_);
+            connected_peers_ = cur;
+        }
+    }
+
     void run(std::stop_token token) {
         std::map<int, std::unique_ptr<Link>> outbound;
         std::vector<std::unique_ptr<Link>> inbound;
+        std::vector<ReplEndpoint> local_peers;
+        {
+            std::lock_guard lock(peers_mu_);
+            local_peers = peers_;
+        }
+        std::vector<int> cached_connected;
         auto last_connect = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 
         while (!token.stop_requested()) {
+            bool force_connect = false;
+            if (peers_dirty_.load(std::memory_order_acquire)) {
+                std::set<int> to_reconnect;
+                std::set<int> to_remove;
+                {
+                    std::lock_guard lock(peers_mu_);
+                    local_peers = peers_;
+                    to_reconnect.swap(reconnect_peers_);
+                    to_remove.swap(removed_peers_);
+                    peers_dirty_.store(false, std::memory_order_release);
+                }
+                for (int pid : to_remove) {
+                    outbound.erase(pid);
+                    std::erase_if(inbound, [pid](const std::unique_ptr<Link>& l) {
+                        return l && l->peer_id == pid;
+                    });
+                }
+                for (int pid : to_reconnect)
+                    outbound.erase(pid);
+                force_connect = true;
+            }
+
             const auto now = std::chrono::steady_clock::now();
-            if (now - last_connect >= std::chrono::milliseconds(100)) {
+            if (force_connect || now - last_connect >= std::chrono::milliseconds(100)) {
                 last_connect = now;
-                for (const auto& ep : peers_) {
+                for (const auto& ep : local_peers) {
                     if (ep.node_id == self_id_)
                         continue;
                     if (!outbound.contains(ep.node_id)) {
@@ -573,6 +715,7 @@ class ReplTransport {
                     }
                 }
             }
+            sync_connected_peers(outbound, cached_connected);
 
             if (out_has_work_.load(std::memory_order_acquire)) {
                 std::deque<OutboundMsg> batch;
@@ -703,6 +846,11 @@ class ReplTransport {
                 else
                     ++in_i;
             }
+            sync_connected_peers(outbound, cached_connected);
+        }
+        {
+            std::lock_guard lock(conn_mu_);
+            connected_peers_.clear();
         }
     }
 
@@ -829,6 +977,104 @@ class ReplTransport {
             out_has_work_.store(true, std::memory_order_release);
         }
         wake_io();
+    }
+
+    bool send_live_begin(int target_node, uint32_t partition_id, uint64_t epoch,
+                         uint64_t base_lsn) {
+        if (target_node <= 0 || target_node == self_id_ || partition_id >= shard_count_)
+            return false;
+        auto wire = encode_repl_live_begin(partition_id, epoch, base_lsn);
+        {
+            std::lock_guard lock(out_mu_);
+            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
+            out_has_work_.store(true, std::memory_order_release);
+        }
+        frames_sent.fetch_add(1, std::memory_order_relaxed);
+        wake_io();
+        return true;
+    }
+
+    bool send_live_chunk(int target_node, uint32_t partition_id, uint64_t epoch,
+                         uint64_t chunk_seq, View live_frame) {
+        if (target_node <= 0 || target_node == self_id_ || partition_id >= shard_count_ ||
+            live_frame.size() > (64u << 20) - 20u)
+            return false;
+        auto wire = encode_repl_live_chunk(partition_id, epoch, chunk_seq, live_frame);
+        {
+            std::lock_guard lock(out_mu_);
+            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
+            out_has_work_.store(true, std::memory_order_release);
+        }
+        frames_sent.fetch_add(1, std::memory_order_relaxed);
+        wake_io();
+        return true;
+    }
+
+    bool send_live_end(int target_node, uint32_t partition_id, uint64_t epoch,
+                       uint64_t base_lsn) {
+        if (target_node <= 0 || target_node == self_id_ || partition_id >= shard_count_)
+            return false;
+        auto wire = encode_repl_live_end(partition_id, epoch, base_lsn);
+        {
+            std::lock_guard lock(out_mu_);
+            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
+            out_has_work_.store(true, std::memory_order_release);
+        }
+        frames_sent.fetch_add(1, std::memory_order_relaxed);
+        wake_io();
+        return true;
+    }
+
+    bool add_peer(ReplEndpoint ep) {
+        if (ep.node_id <= 0 || ep.node_id == self_id_ || ep.host.empty() || ep.port < 1 ||
+            ep.port > 65535)
+            return false;
+        {
+            std::lock_guard lock(peers_mu_);
+            bool found = false;
+            for (auto& existing : peers_) {
+                if (existing.node_id == ep.node_id) {
+                    if (existing.host == ep.host && existing.port == ep.port)
+                        return false;
+                    existing.host = std::move(ep.host);
+                    existing.port = ep.port;
+                    removed_peers_.erase(ep.node_id);
+                    reconnect_peers_.insert(ep.node_id);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                removed_peers_.erase(ep.node_id);
+                peers_.push_back(std::move(ep));
+            }
+            peers_dirty_.store(true, std::memory_order_release);
+        }
+        wake_io();
+        return true;
+    }
+
+    bool remove_peer(int node_id) {
+        if (node_id <= 0 || node_id == self_id_)
+            return false;
+        {
+            std::lock_guard lock(peers_mu_);
+            auto it = std::find_if(peers_.begin(), peers_.end(),
+                                   [node_id](const ReplEndpoint& ep) { return ep.node_id == node_id; });
+            if (it == peers_.end())
+                return false;
+            peers_.erase(it);
+            reconnect_peers_.erase(node_id);
+            removed_peers_.insert(node_id);
+            peers_dirty_.store(true, std::memory_order_release);
+        }
+        wake_io();
+        return true;
+    }
+
+    std::vector<int> connected_peers() const {
+        std::lock_guard lock(conn_mu_);
+        return connected_peers_;
     }
 };
 
