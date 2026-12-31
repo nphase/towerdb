@@ -442,15 +442,19 @@ class ClusterCoordinator {
 
     std::string forward_to_voter(const Args& args) {
         const int pref = leader_id();
+        if (use_raft_ && pref <= 0)
+            return "-TRYAGAIN Group 0 leader election in progress\r\n";
         std::vector<repl::ReplEndpoint> order;
         order.reserve(cfg_.g0_voters.size());
         for (const auto& ep : cfg_.g0_voters) {
             if (ep.node_id == pref && ep.node_id != cfg_.node_id)
                 order.push_back(ep);
         }
-        for (const auto& ep : cfg_.g0_voters) {
-            if (ep.node_id != pref && ep.node_id != cfg_.node_id)
-                order.push_back(ep);
+        if (!use_raft_) {
+            for (const auto& ep : cfg_.g0_voters) {
+                if (ep.node_id != pref && ep.node_id != cfg_.node_id)
+                    order.push_back(ep);
+            }
         }
         for (const auto& ep : order) {
             if (auto rep = detail::send_g0_rpc(ep.host, ep.port, args, 1200))
@@ -474,7 +478,7 @@ class ClusterCoordinator {
     }
 
     void sync_remote_snapshot() {
-        if (is_leader())
+        if (is_leader() || use_raft_)
             return;
         auto rep = forward_to_voter({"G0.STATE"});
         auto body = detail::extract_resp_bulk(rep);
@@ -562,6 +566,8 @@ class ClusterCoordinator {
             const auto steady_now = std::chrono::steady_clock::now();
             if (steady_now - last_tick >= std::chrono::milliseconds(50)) {
                 last_tick = steady_now;
+                if (use_raft_ && leader_id() <= 0)
+                    continue;
                 const uint64_t now = monotonic_wall_ms();
 
                 // 1. Register self & send periodic heartbeats.
