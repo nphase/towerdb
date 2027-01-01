@@ -114,13 +114,13 @@ class MultiHostClient:
             except OSError as e:
                 self._drop_conn(host, port)
                 last_err = str(e)
-                # Write may have been applied before socket drop -> indeterminate!
+                # Write may have been applied before socket drop -> unknown!
                 if args[0] in ("SET", "CAS", "INCRLIMIT"):
-                    return "indeterminate", last_err, None
+                    return "unknown", last_err, None
                 time.sleep(0.05)
                 self.refresh_slots()
                 host, port = self._pick_endpoint(slot)
-        return ("indeterminate" if args[0] in ("SET", "CAS", "INCRLIMIT") else "fail"), last_err, None
+        return ("unknown" if args[0] in ("SET", "CAS", "INCRLIMIT") else "fail"), last_err, None
 
     @staticmethod
     def _crc16_slot(key: str) -> int:
@@ -137,19 +137,37 @@ class MultiHostClient:
                 crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
         return crc & 0x3FFF
 
+    def _record(
+        self, thread_id: int, op: str, key: str, arg: Any, status: str, result: Any, t0: int, t1: int
+    ) -> cq.OpEvent:
+        ev = cq.OpEvent(
+            op_id=self.rec.alloc_id(),
+            thread_id=thread_id,
+            invoke_ns=t0,
+            complete_ns=t1,
+            op=op,
+            key=key,
+            arg=arg,
+            status=status,
+            result=result,
+            error="" if status == "ok" else str(result),
+        )
+        self.rec.record(ev)
+        return ev
+
     def op_set(self, key: str, val: str, thread_id: int) -> cq.OpEvent:
         t0 = time.monotonic_ns()
         st, res, _ = self._exec(key, ("SET", key, val))
         t1 = time.monotonic_ns()
         out = res[1] if st == "ok" else res
-        return self.rec.record(thread_id, "SET", key, val, st, out, t0, t1)
+        return self._record(thread_id, "SET", key, val, st, out, t0, t1)
 
     def op_get(self, key: str, thread_id: int) -> cq.OpEvent:
         t0 = time.monotonic_ns()
         st, res, _ = self._exec(key, ("GET", key))
         t1 = time.monotonic_ns()
         out = res[1] if st == "ok" else res
-        return self.rec.record(thread_id, "GET", key, None, st, out, t0, t1)
+        return self._record(thread_id, "GET", key, None, st, out, t0, t1)
 
     def op_getmeta(self, key: str, thread_id: int) -> cq.OpEvent:
         t0 = time.monotonic_ns()
@@ -163,7 +181,7 @@ class MultiHostClient:
                 out = None
         else:
             out = res
-        return self.rec.record(thread_id, "GETMETA", key, None, st, out, t0, t1)
+        return self._record(thread_id, "GETMETA", key, None, st, out, t0, t1)
 
     def op_cas(self, key: str, expected_ver: int, new_val: str, thread_id: int) -> cq.OpEvent:
         t0 = time.monotonic_ns()
@@ -177,7 +195,7 @@ class MultiHostClient:
                 st, out = "fail", res
         else:
             out = res
-        return self.rec.record(thread_id, "CAS", key, (expected_ver, new_val), st, out, t0, t1)
+        return self._record(thread_id, "CAS", key, (expected_ver, new_val), st, out, t0, t1)
 
     def op_incrlimit(self, key: str, delta: int, limit: int, thread_id: int) -> cq.OpEvent:
         t0 = time.monotonic_ns()
@@ -191,7 +209,7 @@ class MultiHostClient:
                 st, out = "fail", res
         else:
             out = res
-        return self.rec.record(thread_id, "INCRLIMIT", key, (delta, limit), st, out, t0, t1)
+        return self._record(thread_id, "INCRLIMIT", key, (delta, limit), st, out, t0, t1)
 
 
 def run_ssh(ssh_prefix: List[str], host: str, cmd: str, check: bool = True) -> subprocess.CompletedProcess:

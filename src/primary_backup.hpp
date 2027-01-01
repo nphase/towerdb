@@ -563,7 +563,10 @@ class QuorumTracker {
     }
 
     size_t isr_size() const noexcept { return isr_.size(); }
-    size_t quorum_size() const noexcept { return isr_.size() / 2 + 1; }
+    // PacificA / Kafka ISR invariant: every member of the current ISR must acknowledge
+    // before a durable/periodic write commits, so any surviving ISR member promoted by
+    // Group 0 failover is mathematically guaranteed to hold all acknowledged writes.
+    size_t quorum_size() const noexcept { return isr_.size(); }
     int primary_node() const noexcept { return primary_node_; }
     const std::vector<int>& isr() const noexcept { return isr_; }
     uint64_t current_epoch() const noexcept { return current_epoch_; }

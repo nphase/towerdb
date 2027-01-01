@@ -261,9 +261,9 @@ void test_durability_tiers_and_quorum() {
     n1.renew_lease(now_ms);
 
     QuorumTracker quorum(1, {1, 2, 3});
-    require(quorum.quorum_size() == 2, "3-node ISR majority quorum must be 2");
+    require(quorum.quorum_size() == 3, "3-node full-ISR quorum must be 3");
 
-    // --- Tier 1: durable (requires primary + quorum ISR durable acks) ---
+    // --- Tier 1: durable (requires primary + all ISR durable acks) ---
     auto b1 = n1.propose_batch({ReplMutation::make_set("fc:u1", "1")}, ReplTier::durable, now_ms);
     require(!quorum.record_primary(b1.epoch, b1.lsn, b1.tier, true),
             "durable batch must not commit on primary alone in 3-node ISR");
@@ -275,22 +275,29 @@ void test_durability_tiers_and_quorum() {
     require(!quorum.is_committed(1, 1, ReplTier::durable),
             "RAM-only backup ack must NOT satisfy durable tier");
 
-    // Real durable apply on n2 commits quorum (n1 + n2 = 2/3).
+    // Real durable apply on n2 alone is not yet full-ISR (2/3); n3 completes full-ISR (3/3).
     auto r2_1 = n2.apply_backup(b1.encode(), now_ms);
     require(r2_1.ok() && r2_1.ack->durable, "n2 durable apply");
     require(quorum.record_ack(*r2_1.ack), "n2 durable ack recorded");
-    require(quorum.is_committed(1, 1, ReplTier::durable), "durable tier committed at quorum");
+    require(!quorum.is_committed(1, 1, ReplTier::durable), "2/3 must wait for 3rd ISR member");
+    auto r3_1 = n3.apply_backup(b1.encode(), now_ms);
+    require(r3_1.ok() && r3_1.ack->durable, "n3 durable apply");
+    require(quorum.record_ack(*r3_1.ack), "n3 durable ack recorded");
+    require(quorum.is_committed(1, 1, ReplTier::durable), "durable tier committed at full ISR");
     require(quorum.committed_lsn() == 1 && quorum.durable_quorum_lsn() == 1,
             "committed and durable quorum LSN advanced to 1");
 
-    // --- Tier 2: periodic (RAM ack from quorum sufficient) ---
+    // --- Tier 2: periodic (RAM ack from full ISR sufficient) ---
     auto b2 = n1.propose_batch({ReplMutation::make_set("profiles:u1", "v2")}, ReplTier::periodic,
                                now_ms + 1);
     require(!quorum.record_primary(b2.epoch, b2.lsn, b2.tier, false),
-            "periodic batch waits for RAM quorum");
+            "periodic batch waits for RAM full ISR");
     auto r2_2 = n2.apply_backup(b2.encode(), now_ms + 1);
     require(r2_2.ok() && !r2_2.ack->durable, "n2 periodic apply returns RAM ack");
     quorum.record_ack(*r2_2.ack);
+    auto r3_2 = n3.apply_backup(b2.encode(), now_ms + 1);
+    require(r3_2.ok() && !r3_2.ack->durable, "n3 periodic apply returns RAM ack");
+    quorum.record_ack(*r3_2.ack);
     require(quorum.is_committed(1, 2, ReplTier::periodic), "periodic committed on RAM acks");
     require(!quorum.is_committed(1, 2, ReplTier::durable),
             "periodic RAM acks do not satisfy durable tier");
@@ -313,8 +320,10 @@ void test_durability_tiers_and_quorum() {
     // Periodic flush persists LSN 2 and advances durable_quorum_lsn.
     auto p_flush = n1.flush_periodic();
     auto b2_flush = n2.flush_periodic();
+    auto b3_flush = n3.flush_periodic();
     quorum.record_ack(p_flush);
     quorum.record_ack(b2_flush);
+    quorum.record_ack(b3_flush);
     require(quorum.durable_quorum_lsn() == 2, "periodic flush advances durable quorum LSN");
 
     // --- Tier 3: async (0 replica wait, immediate primary commit + queued background delivery) ---
@@ -338,8 +347,8 @@ void test_durability_tiers_and_quorum() {
             "n2 async backlog cleared while n3 still pending");
 
     auto cu3 = n1.catchup_delta(n3, now_ms + 7);
-    require(cu3.ok() && cu3.frames_replayed == 3 && cu3.synced_lsn == 3,
-            "n3 caught up all 3 mixed-tier batches");
+    require(cu3.ok() && cu3.frames_replayed == 1 && cu3.synced_lsn == 3,
+            "n3 caught up remaining async batch to LSN 3");
     quorum.record_ack(*cu3.last_ack);
     require(quorum.total_async_pending() == 0, "all async deliveries complete");
 
@@ -356,7 +365,8 @@ void test_durability_tiers_and_quorum() {
             "epoch-2 durable batch awaits peer ack");
     require(!quorum.record_ack(repl::Ack{3, 1, 4, true, 7}),
             "stale epoch-1 ack rejected after epoch-2 advance");
-    require(quorum.record_ack(repl::Ack{1, 2, 4, true, 7}), "epoch-2 peer ack accepted");
+    require(quorum.record_ack(repl::Ack{1, 2, 4, true, 7}), "epoch-2 peer 1 ack accepted");
+    require(quorum.record_ack(repl::Ack{3, 2, 4, true, 7}), "epoch-2 peer 3 ack accepted");
     require(quorum.is_committed(2, 4, ReplTier::durable) && quorum.committed_lsn() == 4,
             "epoch-2 durable quorum committed");
 }

@@ -316,12 +316,13 @@ void test_write_amp_1x(Engine::RingIndex idx) {
     TestReactor r_plain(io_plain, db_plain, nullptr, opt_plain, {clk_plain});
     TestReactor r_repl(io_repl, db_repl, nullptr, opt_repl, {clk_repl});
 
-    // Synchronously ack every outbound batch from node 2 (durable) so both reactors commit in lockstep.
+    // Synchronously ack every outbound batch from nodes 2 & 3 (full ISR) so both reactors commit in lockstep.
     std::vector<std::string> frames;
     r_repl.set_repl_send([&](uint32_t pid, View frame) {
         auto batch = repl::ReplBatch::decode(frame);
         frames.emplace_back(frame);
         r_repl.on_repl_ack(repl::Ack{2, batch.epoch, batch.lsn, true, pid});
+        r_repl.on_repl_ack(repl::Ack{3, batch.epoch, batch.lsn, true, pid});
     });
 
     auto run_workload = [&](TestReactor& r, VirtualClock::State& clk) {
@@ -419,9 +420,11 @@ void test_durability_tiers(Engine::RingIndex idx) {
               "durable batch must carry default_ttl_ms");
         check(t.awaiting_reply && t.output.empty(), "durable reply held before ack & writer");
 
-        // Quorum ack arrives while local writer is STILL held -> reply MUST remain held.
+        // Full-ISR acks arrive while local writer is STILL held -> reply MUST remain held.
         check(r.on_repl_ack(repl::Ack{2, sent.back().epoch, sent.back().lsn, true, 7}),
-              "durable backup ack accepted");
+              "durable backup 2 ack accepted");
+        check(r.on_repl_ack(repl::Ack{3, sent.back().epoch, sent.back().lsn, true, 7}),
+              "durable backup 3 ack accepted");
         check(t.awaiting_reply && t.output.empty(),
               "durable reply MUST stay held until local async writer finishes");
 
@@ -448,9 +451,11 @@ void test_durability_tiers(Engine::RingIndex idx) {
         check(t.awaiting_reply && t.output.empty(),
               "durable reply MUST NOT release on RAM-only ack");
 
-        // Durable ack releases the reply.
+        // Durable acks from full ISR release the reply.
         check(r.on_repl_ack(repl::Ack{2, sent.back().epoch, sent.back().lsn, true, 7}),
-              "durable ack accepted");
+              "durable ack 2 accepted");
+        check(r.on_repl_ack(repl::Ack{3, sent.back().epoch, sent.back().lsn, true, 7}),
+              "durable ack 3 accepted");
         check(!t.awaiting_reply && t.output == "+OK\r\n",
               "durable reply must release on durable quorum ack");
     }
@@ -466,7 +471,9 @@ void test_durability_tiers(Engine::RingIndex idx) {
               "periodic reply held before RAM quorum ack");
 
         check(r.on_repl_ack(repl::Ack{2, sent.back().epoch, sent.back().lsn, false, 7}),
-              "periodic RAM ack accepted");
+              "periodic RAM ack 2 accepted");
+        check(r.on_repl_ack(repl::Ack{3, sent.back().epoch, sent.back().lsn, false, 7}),
+              "periodic RAM ack 3 accepted");
         check(!t.awaiting_reply && t.output == "+OK\r\n",
               "periodic reply must release on RAM ack even while local writer is held");
 
@@ -646,9 +653,11 @@ void test_epoch_fencing_and_lease(Engine::RingIndex idx) {
               "future-epoch ack must not advance epoch");
         check(t.awaiting_reply, "future-epoch ack must not commit pending reply");
 
-        // Legitimate epoch-1 ack still commits cleanly (QuorumTracker was not poisoned).
+        // Legitimate epoch-1 full-ISR acks still commit cleanly (QuorumTracker was not poisoned).
         check(p.on_repl_ack(repl::Ack{2, 1, 1, true, 0}),
-              "legitimate epoch-1 ack must still be accepted");
+              "legitimate epoch-1 ack 2 must still be accepted");
+        check(p.on_repl_ack(repl::Ack{3, 1, 1, true, 0}),
+              "legitimate epoch-1 ack 3 must still be accepted");
         check(!t.awaiting_reply && t.output == "+OK\r\n",
               "pending reply must commit on legitimate epoch-1 ack");
 
@@ -1003,8 +1012,10 @@ void test_tail_catchup_and_lifecycle(Engine::RingIndex idx) {
         TestReactor p(io, db, nullptr, opt, {clk});
         p.set_repl_send([&](uint32_t pid, View frame) {
             auto batch = repl::ReplBatch::decode(frame);
-            // Synchronous re-entrant ack (RAM for periodic, durable for durable).
+            // Synchronous re-entrant full-ISR acks (RAM for periodic, durable for durable).
             p.on_repl_ack(repl::Ack{2, batch.epoch, batch.lsn,
+                                    batch.tier == repl::ReplTier::durable, pid});
+            p.on_repl_ack(repl::Ack{3, batch.epoch, batch.lsn,
                                     batch.tier == repl::ReplTier::durable, pid});
         });
 
@@ -1052,7 +1063,9 @@ void test_tail_catchup_and_lifecycle(Engine::RingIndex idx) {
         }
         pump_local(p, clk);
         check(p.on_repl_ack(repl::Ack{2, 1, 1, true, 0}),
-              "late ack on disconnected target must not crash");
+              "late ack 2 on disconnected target must not crash");
+        check(p.on_repl_ack(repl::Ack{3, 1, 1, true, 0}),
+              "late ack 3 on disconnected target must not crash");
         check(p.repl_stats().pending_replies == 0, "pending reply retired cleanly");
         p.shutdown();
     }
