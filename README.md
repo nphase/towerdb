@@ -19,6 +19,33 @@ In [1003 local SPDK trials](docs/validation.md#recent-latency-and-capacity-check
 
 ---
 
+## Cluster Benchmarks
+
+Measured on **8 GCE VMs** (`us-central1-a`, commit `ea9dbfd`): **6× `c3-standard-4-lssd`** server VMs (**24 server vCPUs**, 6× 375 GB Titanium Local NVMe SSDs, 6 symmetric RF=3 partitions, 3-voter `libraft 0.22` Group 0 + 3 data-only nodes, inter-VM **TLS 1.3 mTLS**, `O_DIRECT` circular log) driven by **2× `n2-standard-4`** client VMs running [tools/cluster_bench.cpp](tools/cluster_bench.cpp) with 512 B `profiles` (`periodic`), 256 B `audiences` (`async`), and `frequency_caps` (`durable` `INCRLIMIT`).
+
+| Workload (24 Server vCPUs, RF=3 TLS 1.3 mTLS) | Aggregate Throughput | Per-vCPU | Total Ops (0 Errors) | Notes |
+|---|---:|---:|---:|---|
+| **Pure Leader-Lease `GET` (512 B)** | **3,755,712 QPS** | **156.5k/vCPU** | 56,368,320 (15 s) | `328–549 µs` per 64-op batch (~5–9 µs/op amortized) |
+| **Mixed AdTech (Decoupled)** | **2,148,153 QPS** | **89.5k/vCPU** | 32,241,840 (15 s) | **21,704 RF=3 writes/s** (`11,972/s` periodic + `4,332/s` async + `5,410/s` durable `INCRLIMIT`) |
+| **Heavy-Write Mixed AdTech (82/18)** | **620,340 QPS** | **25.8k/vCPU** | 12,427,369 (20 s) | **110,419 RF=3 writes/s** (`60,750/s` periodic + `22,085/s` async + **`27,585/s` durable `fdatasync` `INCRLIMIT`**) |
+| **Bulk Preload (`periodic`+`async`)** | **245,450 writes/s** | **10.2k/vCPU** | 40,000 (0.163 s) | Full RF=3 replication over inter-VM TLS 1.3 mTLS |
+| **Unpipelined Mixed AdTech (`pipeline=1`)** | **22,709 QPS** | — | 340,676 (15 s) | `GET` p50 **102.8–160.6 µs**, `async SET` p50 **123.9–176.9 µs**, `periodic SET` p50 **615.5–645.5 µs** |
+
+### Reference Comparison (Normalized to 24 Server vCPUs, 512 B Values)
+
+*TowerDB numbers are directly measured on GCE (`ea9dbfd` / M13); other stores reflect typical published reference ranges.*
+
+| Store | Typical 24-vCPU Throughput | Sustained Durable RF=3 Writes | Typical Read Latency | RAM per 512 B Key | Consistency |
+|---|---:|---:|---:|---:|---|
+| **TowerDB** *(NVMe + Group 0 Primary-Backup)* | **3.76M QPS** `GET` (**156k/vCPU**)<br>**2.15M QPS** mixed (**89.5k/vCPU**) | **110.4k RF=3 writes/s** (**27.6k** `fdatasync` `INCRLIMIT`/s, TLS 1.3 mTLS) | **78–170 µs** p50/p99 | **~12.6 B/key** | **Linearizable** (Jepsen-checked) |
+| **Aerospike** *(DRAM index + raw NVMe)* | ~1.2M–2.0M QPS (~50k–85k/vCPU) | ~50k–150k/s | 300–1,000 µs | 64 B/key (~5× more RAM) | AP default; SC Enterprise |
+| **ScyllaDB** *(C++ Seastar LSM on NVMe)* | ~480k–960k QPS (~20k–40k/vCPU) | ~50k–150k/s | 1–3 ms (QUORUM) | Low (LSM) | Tunable QUORUM / LWT |
+| **Dragonfly** *(100% DRAM)* | ~1.2M–1.6M QPS (~50k–65k/vCPU) | Async in-memory | 200–500 µs | ~550–650 B/key (~45× more RAM) | Async replication |
+| **Redis Cluster / Valkey** *(100% DRAM)* | ~2.0M–4.0M QPS async in-memory | ~12k–60k/s (`fsync always` + `WAIT`) | 150–400 µs | ~600–700 B/key (~50× more RAM) | Async replication |
+| **TiKV / FoundationDB** *(Multi-Raft NVMe)* | ~120k–360k QPS (~5k–15k/vCPU) | ~10k–40k/s | 2–10 ms | Low | Strictly serializable |
+
+---
+
 ## Quick Start
 
 Requires CMake 3.20+, a C++23 compiler, and Python 3 (optional: OpenSSL, SPDK v25.05, libraft 0.22 + libuv).
