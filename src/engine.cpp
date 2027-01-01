@@ -400,6 +400,129 @@ void Engine::visit_committed(const std::function<void(const Record&)>& visitor) 
         throw std::runtime_error("offline scan missed an indexed record");
 }
 
+Engine::LiveScanCursor Engine::begin_live_scan() const {
+    if (!can_visit_committed())
+        throw std::logic_error("live scan requires an idle committed engine");
+    LiveScanCursor cur;
+    cur.block = ring ? log.head : 0;
+    cur.left = ring ? log.occupied : active.used;
+    cur.gap = ring ? log.gap : 0;
+    cur.bank_id = active.id;
+    cur.start_retired = live_scan_retired_pages;
+    cur.scanned_pages = 0;
+    cur.start_bank_switches = live_scan_bank_switches;
+    cur.ring_mode = ring;
+    cur.active = true;
+    cur.done = (cur.left == 0);
+    cur.invalidated = false;
+    return cur;
+}
+
+bool Engine::next_live_scan(LiveScanCursor& cur, std::vector<Record>& out, size_t max_records,
+                            size_t max_bytes, uint64_t now_ms) {
+    out.clear();
+    if (!cur.active)
+        throw std::logic_error("uninitialized live scan cursor");
+    if (cur.invalidated)
+        return false;
+    if (cur.done)
+        return true;
+    if (max_records == 0)
+        throw std::invalid_argument("max_records must be positive");
+
+    auto record_wire_bytes = [](const Record& r) -> size_t {
+        return 14 + r.key.size() + r.value.size();
+    };
+
+    size_t out_bytes = 0;
+    auto drain_buffered = [&]() {
+        while (cur.buffered_pos < cur.buffered.size() && out.size() < max_records) {
+            auto& r = cur.buffered[cur.buffered_pos];
+            if (r.deleted || (r.expires && r.expires <= now_ms)) {
+                ++cur.buffered_pos;
+                continue;
+            }
+            const size_t rbytes = record_wire_bytes(r);
+            if (max_bytes > 0 && !out.empty() && out_bytes + rbytes > max_bytes)
+                return;
+            out.push_back(std::move(r));
+            out_bytes += rbytes;
+            ++cur.buffered_pos;
+        }
+        if (cur.buffered_pos == cur.buffered.size()) {
+            cur.buffered.clear();
+            cur.buffered_pos = 0;
+        }
+    };
+
+    drain_buffered();
+
+    auto invalidate = [&]() {
+        cur.invalidated = true;
+        cur.buffered.clear();
+        cur.buffered_pos = 0;
+        out.clear();
+        return false;
+    };
+
+    while (cur.left > 0 && out.size() < max_records) {
+        if (max_bytes > 0 && !out.empty() && out_bytes >= max_bytes)
+            break;
+
+        if (cur.ring_mode != ring || cur.bank_id != active.id)
+            return invalidate();
+        if (ring) {
+            if (live_scan_retired_pages - cur.start_retired > cur.scanned_pages)
+                return invalidate();
+        } else {
+            if (live_scan_bank_switches != cur.start_bank_switches)
+                return invalidate();
+        }
+
+        const auto limit = std::min(cur.left, span - cur.gap - cur.block);
+        if (limit == 0)
+            return invalidate();
+
+        const auto pages = walk_extent(io, offset(active) + cur.block, limit,
+                                       [&](const Record& r, size_t pos, View bytes) {
+            const uint64_t address = location(cur.block * page + pos, bytes.size(), r.expires);
+            const auto p_pos = position(address);
+            auto p = active.index.lookup(hash_key(r.key), [p_pos](uint64_t candidate) {
+                return position(candidate) == p_pos;
+            });
+            if (!p.found)
+                return;
+            if (r.deleted || active.index.address(p) != address)
+                throw std::runtime_error("record extent mismatch");
+            if (r.expires && r.expires <= now_ms)
+                return;
+            cur.buffered.push_back(r);
+        });
+
+        cur.left -= pages;
+        cur.block += pages;
+        cur.scanned_pages += pages;
+        if (ring && cur.block == span - cur.gap) {
+            if (cur.left < cur.gap)
+                return invalidate();
+            cur.left -= cur.gap;
+            cur.scanned_pages += cur.gap;
+            cur.block = 0;
+        }
+
+        drain_buffered();
+        if (cur.buffered_pos < cur.buffered.size())
+            break;
+    }
+
+    if (cur.left == 0 && cur.buffered_pos == cur.buffered.size()) {
+        cur.buffered.clear();
+        cur.buffered_pos = 0;
+        cur.done = true;
+    }
+    return true;
+}
+
 void Engine::drain(Bank& b) {
     if (b.pending.empty())
         return;
@@ -439,6 +562,7 @@ void Engine::plan_trim() {
 void Engine::finish_trim() {
     // No credit for space or cache eviction until the final barrier.
     log.head = (log.head + trim.advance()) % span;
+    live_scan_retired_pages += trim.advance();
     log.occupied -= trim.advance();
     log.gap -= trim.padding;
     log.extents -= trim.extents;
@@ -1399,6 +1523,7 @@ void Engine::reclaim(uint64_t now, size_t budget, const std::atomic<bool>* waiti
     if (alternate && written + window_saved != deferred)
         throw std::logic_error("unexpected repacked page count");
     log.head = head;
+    live_scan_retired_pages += retired + released;
     log.occupied -= retired + released;
     log.gap -= released;
     dirty = true;
@@ -1555,6 +1680,7 @@ void Engine::maintenance(uint64_t now, size_t budget, const std::atomic<bool>* w
             if (!cleaned || span - source_pages < checkpoints.min_free_pages)
                 checkpoints.min_free_pages = span - source_pages;
             std::swap(active, *shadow);
+            ++live_scan_bank_switches;
             sweep = 0;
             retire_shadow();
             // A mostly-live bank can remain above the high-water mark.

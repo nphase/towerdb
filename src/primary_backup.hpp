@@ -844,6 +844,26 @@ struct LivePartitionStream {
     std::vector<std::string> encoded_chunks;
 };
 
+struct LiveExportCursor {
+    uint32_t partition_id = 0;
+    uint64_t epoch = 0;
+    uint64_t base_lsn = 0;
+    uint32_t next_chunk_index = 0;
+    uint64_t total_records = 0;
+    bool finished = false;
+    bool invalidated = false;
+    Engine::LiveScanCursor engine_cursor;
+};
+
+struct LiveExportChunkResult {
+    bool ok = true;
+    bool has_chunk = false;
+    bool final_chunk = false;
+    uint32_t chunk_index = 0;
+    uint64_t record_count = 0;
+    std::string encoded_chunk;
+};
+
 struct CatchupResult {
     TailStatus tail_status = TailStatus::ok;
     size_t frames_replayed = 0;
@@ -1160,6 +1180,62 @@ class PartitionReplica {
         durable_lsn_ = last_lsn_;
         ++stats_.live_exports;
         return stream;
+    }
+
+    // Non-blocking, O(1)-RAM incremental live partition export cursor.
+    LiveExportCursor begin_live_export(uint64_t now_ms = 0) {
+        if (current_epoch_ == 0)
+            throw std::invalid_argument("begin_live_export requires positive epoch");
+        while (db_.copying())
+            db_.maintain(now_ms, 64);
+        db_.commit();
+        durable_lsn_ = last_lsn_;
+
+        LiveExportCursor cursor;
+        cursor.partition_id = partition_id_;
+        cursor.epoch = current_epoch_;
+        cursor.base_lsn = last_lsn_;
+        cursor.engine_cursor = db_.begin_live_scan();
+        ++stats_.live_exports;
+        return cursor;
+    }
+
+    LiveExportChunkResult next_live_chunk(LiveExportCursor& cursor, uint64_t now_ms,
+                                          size_t max_records = 1024,
+                                          size_t max_bytes = 256ULL * 1024) {
+        if (max_records == 0 || max_records > LivePartitionChunk::max_records)
+            throw std::invalid_argument("invalid max_records");
+        if (cursor.invalidated)
+            return {false, false, false, cursor.next_chunk_index, 0, {}};
+        if (cursor.finished)
+            return {true, false, true, cursor.next_chunk_index, 0, {}};
+
+        LivePartitionChunk chunk;
+        chunk.partition_id = cursor.partition_id;
+        chunk.epoch = cursor.epoch;
+        chunk.base_lsn = cursor.base_lsn;
+        chunk.chunk_index = cursor.next_chunk_index;
+
+        if (!db_.next_live_scan(cursor.engine_cursor, chunk.records, max_records, max_bytes,
+                                now_ms)) {
+            cursor.invalidated = true;
+            return {false, false, false, cursor.next_chunk_index, 0, {}};
+        }
+
+        chunk.final_chunk = cursor.engine_cursor.done;
+        cursor.total_records += chunk.records.size();
+        ++cursor.next_chunk_index;
+        if (chunk.final_chunk)
+            cursor.finished = true;
+
+        LiveExportChunkResult res;
+        res.ok = true;
+        res.has_chunk = true;
+        res.final_chunk = chunk.final_chunk;
+        res.chunk_index = chunk.chunk_index;
+        res.record_count = chunk.records.size();
+        res.encoded_chunk = chunk.encode();
+        return res;
     }
 
     // Async delivery outbox inspection and drain helpers.

@@ -792,6 +792,258 @@ void test_long_outage_live_stream_concurrent_catchup_and_handoff() {
     }
 }
 
+void test_incremental_live_export_cursor() {
+    const uint64_t t0 = 1750000000000ULL;
+
+    auto decode_all_records = [](const LivePartitionStream& stream) {
+        std::vector<Record> out;
+        for (size_t i = 0; i < stream.encoded_chunks.size(); ++i) {
+            auto c = LivePartitionChunk::decode(stream.encoded_chunks[i]);
+            require(c.partition_id == stream.partition_id && c.epoch == stream.epoch &&
+                        c.base_lsn == stream.base_lsn && c.chunk_index == uint32_t(i) &&
+                        c.final_chunk == (i + 1 == stream.encoded_chunks.size()),
+                    "stream chunk metadata must be sequential and well-formed");
+            for (auto& r : c.records)
+                out.push_back(std::move(r));
+        }
+        return out;
+    };
+
+    auto run_format_case = [&](Engine::Format fmt, Engine::RingIndex idx, const char* label) {
+        SimDisk d_src(1024), d_dst(1024);
+        Engine e_src(d_src, 512, true, fmt, std::nullopt, idx);
+        Engine e_dst(d_dst, 512, true, fmt, std::nullopt, idx);
+
+        PartitionReplica src(1, 31, e_src, ReplicaRole::primary, 1, 10000);
+        PartitionReplica dst(2, 31, e_dst, ReplicaRole::backup, 1, 10000);
+        src.renew_lease(t0);
+
+        // Seed stale key on backup to ensure import removes it.
+        {
+            Engine& bdb = dst.engine();
+            bdb.batch({Record{"stale_only_on_backup", "old", 0, false}});
+            bdb.commit();
+        }
+
+        // Write mix of small, large (multi-page), overwritten, deleted, expired, and live-TTL keys.
+        for (int i = 0; i < 40; ++i) {
+            std::string val = (i % 7 == 0 || (i >= 31 && i <= 34))
+                                  ? std::string(5200, char('A' + (i % 26)))
+                                  : ("val-" + std::to_string(i));
+            uint64_t exp = 0;
+            if (i % 5 == 0)
+                exp = t0 + 50; // will expire before t_export
+            else if (i % 6 == 0)
+                exp = t0 + 60000; // stays live
+            (void)src.propose_batch({ReplMutation::make_set("k:" + std::to_string(i), val, exp)},
+                                    ReplTier::durable, t0 + uint64_t(i));
+        }
+        // Overwrite a subset of keys (including turning an expired key live and vice versa).
+        for (int i = 0; i < 15; ++i) {
+            uint64_t exp = (i == 5) ? 0 : (i == 3 ? t0 + 50 : t0 + 90000);
+            (void)src.propose_batch(
+                {ReplMutation::make_set("k:" + std::to_string(i), "overwrite-" + std::to_string(i),
+                                        exp)},
+                ReplTier::durable, t0 + 100 + uint64_t(i));
+        }
+        // Delete a subset of keys (including trailing tombstones at the end of the log).
+        for (int i = 20; i < 30; ++i) {
+            (void)src.propose_batch({ReplMutation::make_del("k:" + std::to_string(i))},
+                                    ReplTier::durable, t0 + 200 + uint64_t(i));
+        }
+
+        const uint64_t t_export = t0 + 500;
+        const auto ref_stream = src.export_live_partition(t_export, 1024);
+        const auto ref_records = decode_all_records(ref_stream);
+        require(!ref_records.empty() && ref_records.size() == ref_stream.total_records,
+                label);
+
+        // Compare incremental cursor export across multiple record/byte limits.
+        for (auto [max_recs, max_bytes] : std::vector<std::pair<size_t, size_t>>{
+                 {1, 256ULL * 1024},
+                 {7, 256ULL * 1024},
+                 {13, 256ULL * 1024},
+                 {1024, 256ULL * 1024},
+                 {1024, 4096},
+             }) {
+            auto cursor = src.begin_live_export(t_export);
+            LivePartitionStream inc_stream;
+            inc_stream.partition_id = cursor.partition_id;
+            inc_stream.epoch = cursor.epoch;
+            inc_stream.base_lsn = cursor.base_lsn;
+
+            while (true) {
+                auto res = src.next_live_chunk(cursor, t_export, max_recs, max_bytes);
+                require(res.ok, "incremental live export chunk must succeed");
+                if (!res.has_chunk)
+                    break;
+                require(res.encoded_chunk.size() >= LivePartitionChunk::min_encoded_bytes,
+                        "encoded chunk size valid");
+                inc_stream.encoded_chunks.push_back(std::move(res.encoded_chunk));
+                if (res.final_chunk)
+                    break;
+            }
+            inc_stream.total_records = cursor.total_records;
+            require(cursor.finished && !cursor.invalidated, "cursor must finish cleanly");
+            // Subsequent call after completion returns has_chunk == false.
+            auto after = src.next_live_chunk(cursor, t_export, max_recs, max_bytes);
+            require(after.ok && !after.has_chunk && after.final_chunk,
+                    "post-EOF next_live_chunk returns empty");
+
+            const auto inc_records = decode_all_records(inc_stream);
+            require(inc_records.size() == ref_records.size(),
+                    "incremental cursor record count must match export_live_partition");
+            for (size_t i = 0; i < ref_records.size(); ++i) {
+                require(inc_records[i].key == ref_records[i].key &&
+                            inc_records[i].value == ref_records[i].value &&
+                            inc_records[i].expires == ref_records[i].expires &&
+                            inc_records[i].deleted == ref_records[i].deleted,
+                        "incremental cursor records must match export_live_partition identically");
+            }
+
+            if (max_recs == 7 && max_bytes == 256ULL * 1024) {
+                auto imp = import_live_partition(dst, inc_stream, inc_stream.epoch, t_export + 1);
+                require(imp.ok() && imp.imported_records == ref_records.size() &&
+                            imp.synced_lsn == inc_stream.base_lsn,
+                        "backup import of incremental cursor stream must succeed");
+                require(live_map(e_src, t_export + 1) == live_map(e_dst, t_export + 1),
+                        "backup live_map must match primary identically after incremental import");
+            }
+        }
+
+        // Verify byte cap splits chunks when values exceed max_bytes.
+        {
+            auto cursor = src.begin_live_export(t_export);
+            size_t chunk_count = 0;
+            while (true) {
+                auto res = src.next_live_chunk(cursor, t_export, 1024, 4096);
+                require(res.ok && res.has_chunk, "byte-capped chunk succeeds");
+                ++chunk_count;
+                if (res.final_chunk)
+                    break;
+            }
+            require(chunk_count > 1, "4 KiB byte cap must yield multiple chunks");
+        }
+    };
+
+    run_format_case(Engine::Format::ring, Engine::RingIndex::standard, "ring standard");
+    run_format_case(Engine::Format::ring, Engine::RingIndex::word, "ring word");
+    run_format_case(Engine::Format::banks, Engine::RingIndex::standard, "dual-bank standard");
+
+    // Verify empty engine cursor export matches export_live_partition().
+    {
+        SimDisk d(256);
+        Engine e(d, 128, true, Engine::Format::ring, std::nullopt, Engine::RingIndex::word);
+        PartitionReplica rep(1, 32, e, ReplicaRole::primary, 1, 5000);
+        auto cur = rep.begin_live_export(t0);
+        auto c0 = rep.next_live_chunk(cur, t0, 1024);
+        require(c0.ok && c0.has_chunk && c0.final_chunk && c0.record_count == 0 &&
+                    c0.chunk_index == 0,
+                "empty engine emits single terminal chunk");
+        auto c1 = rep.next_live_chunk(cur, t0, 1024);
+        require(c1.ok && !c1.has_chunk, "empty engine cursor terminates after chunk 0");
+    }
+
+    // Verify concurrent writes while cursor is open + delta catchup converge identically.
+    {
+        SimDisk d1(1024), d2(1024);
+        Engine e1(d1, 512, true, Engine::Format::ring, std::nullopt, Engine::RingIndex::word);
+        Engine e2(d2, 512, true, Engine::Format::ring, std::nullopt, Engine::RingIndex::word);
+        PartitionReplica primary(1, 33, e1, ReplicaRole::primary, 1, 10000);
+        PartitionReplica backup(2, 33, e2, ReplicaRole::backup, 1, 10000);
+        primary.renew_lease(t0);
+
+        for (int i = 0; i < 30; ++i) {
+            (void)primary.propose_batch(
+                {ReplMutation::make_set("ck:" + std::to_string(i), "v0-" + std::to_string(i))},
+                ReplTier::durable, t0 + uint64_t(i));
+        }
+
+        auto cur = primary.begin_live_export(t0 + 50);
+        LivePartitionStream stream;
+        stream.partition_id = cur.partition_id;
+        stream.epoch = cur.epoch;
+        stream.base_lsn = cur.base_lsn;
+
+        // Pull first chunk, then interleave concurrent primary mutations (overwrite + delete + insert).
+        auto c0 = primary.next_live_chunk(cur, t0 + 50, 5);
+        require(c0.ok && c0.has_chunk && !c0.final_chunk, "first incremental chunk produced");
+        stream.encoded_chunks.push_back(std::move(c0.encoded_chunk));
+
+        (void)primary.propose_batch(
+            {ReplMutation::make_set("ck:0", "v1-overwritten"),
+             ReplMutation::make_set("ck:25", "v1-overwritten-ahead"),
+             ReplMutation::make_del("ck:2"), ReplMutation::make_del("ck:28"),
+             ReplMutation::make_set("ck:new", "v1-new")},
+            ReplTier::durable, t0 + 51);
+
+        while (!cur.finished) {
+            auto c = primary.next_live_chunk(cur, t0 + 52, 5);
+            require(c.ok && c.has_chunk, "cursor continues across concurrent appends");
+            stream.encoded_chunks.push_back(std::move(c.encoded_chunk));
+            if (c.final_chunk)
+                break;
+        }
+        stream.total_records = cur.total_records;
+
+        auto imp = import_live_partition(backup, stream, stream.epoch, t0 + 53);
+        require(imp.ok() && imp.synced_lsn == 30, "import installs base_lsn=30");
+        auto delta = primary.catchup_delta(backup, backup.last_lsn(), t0 + 54);
+        require(delta.ok() && delta.frames_replayed == 1 && delta.synced_lsn == 31,
+                "delta replays concurrent mutation after incremental live import");
+        require(live_map(e1, t0 + 55) == live_map(e2, t0 + 55),
+                "backup matches primary identically after concurrent incremental stream + delta");
+    }
+
+    // Verify dual-bank checkpoint switch cleanly invalidates an open cursor.
+    {
+        SimDisk d(512);
+        Engine e(d, 256, true, Engine::Format::banks);
+        PartitionReplica rep(1, 34, e, ReplicaRole::primary, 1, 10000);
+        rep.renew_lease(t0);
+        for (int i = 0; i < 20; ++i) {
+            (void)rep.propose_batch(
+                {ReplMutation::make_set("bk:" + std::to_string(i), std::string(1024, 'B'))},
+                ReplTier::durable, t0 + uint64_t(i));
+        }
+        auto cur = rep.begin_live_export(t0 + 30);
+        auto c0 = rep.next_live_chunk(cur, t0 + 30, 3);
+        require(c0.ok && c0.has_chunk && !c0.final_chunk, "bank cursor starts cleanly");
+
+        e.checkpoint();
+        while (e.copying())
+            e.maintain(t0 + 31, 64);
+
+        auto c1 = rep.next_live_chunk(cur, t0 + 32, 3);
+        require(!c1.ok && cur.invalidated,
+                "dual-bank switch must cleanly invalidate open live scan cursor");
+    }
+
+    // Verify ring head reclamation overtaking an open cursor cleanly invalidates it.
+    {
+        SimDisk d(256);
+        Engine e(d, 256, true, Engine::Format::ring, std::nullopt, Engine::RingIndex::word);
+        PartitionReplica rep(1, 35, e, ReplicaRole::primary, 1, 10000);
+        rep.renew_lease(t0);
+        for (int i = 0; i < 40; ++i) {
+            (void)rep.propose_batch(
+                {ReplMutation::make_set("rk:" + std::to_string(i), std::string(2048, 'R'))},
+                ReplTier::durable, t0 + uint64_t(i));
+        }
+        auto cur = rep.begin_live_export(t0 + 50);
+        auto c0 = rep.next_live_chunk(cur, t0 + 50, 2);
+        require(c0.ok && c0.has_chunk && !c0.final_chunk, "ring cursor starts cleanly");
+
+        e.checkpoint();
+        while (e.copying())
+            e.maintain(t0 + 51, 64);
+
+        auto c1 = rep.next_live_chunk(cur, t0 + 52, 2);
+        require(!c1.ok && cur.invalidated,
+                "ring reclamation overtaking cursor must cleanly invalidate it");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -802,6 +1054,7 @@ int main() {
     test_epoch_fencing_and_split_brain();
     test_short_outage_delta_catchup_and_tail_bounds();
     test_long_outage_live_stream_concurrent_catchup_and_handoff();
-    std::cout << "primary_backup tests passed (all 7 suites, standard + word index, ASan/UBSan clean)\n";
+    test_incremental_live_export_cursor();
+    std::cout << "primary_backup tests passed (all 8 suites, standard + word index, ASan/UBSan clean)\n";
     return 0;
 }

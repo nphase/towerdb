@@ -150,12 +150,18 @@ struct Server {
         uint32_t partition_id = 0;
         uint64_t epoch = 0;
         uint64_t base_lsn = 0;
-        std::vector<std::string> chunks;
+        repl::LiveExportCursor cursor;
+        std::deque<std::string> window;
+        size_t window_base = 0;
         size_t next_to_send = 0;
         size_t acked_up_to = 0;
+        size_t total_chunks = 0;
+        bool eof = false;
         uint64_t last_progress_ms = 0;
     };
     static constexpr size_t kLiveStreamWindow = 8;
+    static constexpr size_t kLiveStreamMaxRecords = 1024;
+    static constexpr size_t kLiveStreamMaxChunkBytes = 256ULL * 1024;
     std::map<int, OutboundLiveStream> outbound_live_streams;
     std::map<int, uint64_t> last_live_export_ms;
 
@@ -164,15 +170,48 @@ struct Server {
         if (it == outbound_live_streams.end() || !repl_transport)
             return;
         auto& st = it->second;
-        const size_t limit = std::min(st.chunks.size(), st.acked_up_to + kLiveStreamWindow);
-        while (st.next_to_send < limit) {
+        auto* rep = reactor ? reactor->repl_replica() : nullptr;
+        if (!rep || rep->role() != repl::ReplicaRole::primary ||
+            rep->current_epoch() != st.epoch || active_partition_id() != st.partition_id) {
+            outbound_live_streams.erase(it);
+            return;
+        }
+        const size_t evict_to = std::min(st.acked_up_to, st.next_to_send);
+        while (!st.window.empty() && st.window_base < evict_to) {
+            st.window.pop_front();
+            ++st.window_base;
+        }
+        const size_t window_limit = st.acked_up_to + kLiveStreamWindow;
+        while (!st.eof && st.window_base + st.window.size() < window_limit) {
+            auto res = rep->next_live_chunk(st.cursor, now, kLiveStreamMaxRecords,
+                                            kLiveStreamMaxChunkBytes);
+            if (!res.ok) {
+                outbound_live_streams.erase(it);
+                return;
+            }
+            if (!res.has_chunk) {
+                st.eof = true;
+                st.total_chunks = st.window_base + st.window.size();
+                break;
+            }
+            st.window.push_back(std::move(res.encoded_chunk));
+            if (res.final_chunk) {
+                st.eof = true;
+                st.total_chunks = st.window_base + st.window.size();
+                break;
+            }
+        }
+        const size_t avail_end = st.window_base + st.window.size();
+        const size_t send_limit = std::min(avail_end, window_limit);
+        while (st.next_to_send < send_limit) {
+            const size_t idx = st.next_to_send - st.window_base;
             repl_transport->send_live_chunk(peer_id, st.partition_id, st.epoch,
                                             static_cast<uint64_t>(st.next_to_send),
-                                            st.chunks[st.next_to_send]);
+                                            st.window[idx]);
             ++st.next_to_send;
             st.last_progress_ms = now;
         }
-        if (st.next_to_send == st.chunks.size() && st.acked_up_to >= st.chunks.size()) {
+        if (st.eof && st.next_to_send == st.total_chunks && st.acked_up_to >= st.total_chunks) {
             repl_transport->send_live_end(peer_id, st.partition_id, st.epoch, st.base_lsn);
             outbound_live_streams.erase(it);
         }
@@ -614,23 +653,18 @@ struct Server {
                     if (last != 0 && now < last + 250)
                         break;
                     last = now;
-                    auto stream = rep->export_live_partition(now, 1024);
+                    auto cursor = rep->begin_live_export(now);
                     maybe_persist_watermark();
-                    repl_transport->send_live_begin(ev.from_node, stream.partition_id, stream.epoch,
-                                                    stream.base_lsn);
-                    if (stream.encoded_chunks.empty()) {
-                        repl_transport->send_live_end(ev.from_node, stream.partition_id,
-                                                      stream.epoch, stream.base_lsn);
-                    } else {
-                        OutboundLiveStream ols;
-                        ols.partition_id = stream.partition_id;
-                        ols.epoch = stream.epoch;
-                        ols.base_lsn = stream.base_lsn;
-                        ols.chunks = std::move(stream.encoded_chunks);
-                        ols.last_progress_ms = now;
-                        outbound_live_streams[ev.from_node] = std::move(ols);
-                        pump_live_stream(ev.from_node, now);
-                    }
+                    repl_transport->send_live_begin(ev.from_node, cursor.partition_id, cursor.epoch,
+                                                    cursor.base_lsn);
+                    OutboundLiveStream ols;
+                    ols.partition_id = cursor.partition_id;
+                    ols.epoch = cursor.epoch;
+                    ols.base_lsn = cursor.base_lsn;
+                    ols.cursor = std::move(cursor);
+                    ols.last_progress_ms = now;
+                    outbound_live_streams[ev.from_node] = std::move(ols);
+                    pump_live_stream(ev.from_node, now);
                 }
                 break;
             }
@@ -660,7 +694,8 @@ struct Server {
                     auto it = outbound_live_streams.find(ev.from_node);
                     if (it != outbound_live_streams.end() && it->second.epoch == ev.epoch &&
                         it->second.partition_id == ev.partition_id) {
-                        const size_t acked = static_cast<size_t>(ev.after_lsn);
+                        const size_t acked =
+                            std::min(static_cast<size_t>(ev.after_lsn), it->second.next_to_send);
                         if (acked > it->second.acked_up_to) {
                             it->second.acked_up_to = acked;
                             it->second.last_progress_ms = now_ms();

@@ -135,6 +135,8 @@ class Engine {
     }
     size_t step_pct = 50;
     bool dirty = false;
+    uint64_t live_scan_retired_pages = 0;
+    uint64_t live_scan_bank_switches = 0;
     // Collisions can only postpone an unrelated GET. No key bytes retained.
     using Pending = std::bitset<4096>;
     std::unique_ptr<Pending> pending_keys;
@@ -344,6 +346,30 @@ class Engine {
                !retirement.retired && !copying() && active.pending.empty();
     }
     void visit_committed(const std::function<void(const Record&)>& visitor);
+    // Incremental O(1)-RAM committed-record cursor for non-blocking live streaming.
+    struct LiveScanCursor {
+        size_t block = 0;
+        size_t left = 0;
+        size_t gap = 0;
+        unsigned bank_id = 0;
+        uint64_t start_retired = 0;
+        uint64_t scanned_pages = 0;
+        uint64_t start_bank_switches = 0;
+        bool ring_mode = false;
+        bool active = false;
+        bool done = false;
+        bool invalidated = false;
+        std::vector<Record> buffered;
+        size_t buffered_pos = 0;
+
+        bool finished() const noexcept { return done || invalidated; }
+    };
+    LiveScanCursor begin_live_scan() const;
+    // Advances cursor by up to max_records / max_bytes (0 = unlimited bytes), populating out.
+    // Returns true while cursor remains valid (even when done == true); returns false if
+    // concurrent reclamation or a dual-bank switch invalidated the cursor's remaining range.
+    bool next_live_scan(LiveScanCursor& cur, std::vector<Record>& out, size_t max_records = 1024,
+                        size_t max_bytes = 256ULL * 1024, uint64_t now_ms = 0);
     template <class Visitor> void visit(Visitor visitor) {
         for (size_t i = 0; i < active.index.slots(); ++i)
             if (auto addr = active.index.at(i); addr >= 2)
