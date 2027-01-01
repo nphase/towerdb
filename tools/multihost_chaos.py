@@ -88,7 +88,7 @@ class MultiHostClient:
                     return h, p
         return next(iter(self.endpoints.values()))
 
-    def _exec(self, key: str, args: Tuple[Any, ...], max_tries: int = 8) -> Tuple[str, Any, Optional[int]]:
+    def _exec(self, key: str, args: Tuple[Any, ...], max_tries: int = 25) -> Tuple[str, Any, Optional[int]]:
         slot = self._crc16_slot(key)
         host, port = self._pick_endpoint(slot)
         last_err = "unavailable"
@@ -175,27 +175,27 @@ class MultiHostClient:
         t1 = time.monotonic_ns()
         if st == "ok":
             tag, arr = res
-            if tag == "*" and arr is not None and len(arr) >= 2:
-                out = (arr[0][1], int(arr[1][1]))
+            if tag == "*" and arr is not None and len(arr) >= 3:
+                out = (arr[0][1], str(arr[2][1]))
             else:
                 out = None
         else:
             out = res
         return self._record(thread_id, "GETMETA", key, None, st, out, t0, t1)
 
-    def op_cas(self, key: str, expected_ver: int, new_val: str, thread_id: int) -> cq.OpEvent:
+    def op_cas(self, key: str, expected_ver: Any, new_val: str, thread_id: int) -> cq.OpEvent:
         t0 = time.monotonic_ns()
         st, res, _ = self._exec(key, ("CAS", key, str(expected_ver), new_val))
         t1 = time.monotonic_ns()
         if st == "ok":
             tag, arr = res
             if tag == "*" and arr and len(arr) >= 2:
-                out = (int(arr[0][1]), int(arr[1][1]))
+                out = (int(arr[0][1]), str(arr[1][1]))
             else:
                 st, out = "fail", res
         else:
             out = res
-        return self._record(thread_id, "CAS", key, (expected_ver, new_val), st, out, t0, t1)
+        return self._record(thread_id, "CAS", key, (str(expected_ver), new_val), st, out, t0, t1)
 
     def op_incrlimit(self, key: str, delta: int, limit: int, thread_id: int) -> cq.OpEvent:
         t0 = time.monotonic_ns()
@@ -203,8 +203,8 @@ class MultiHostClient:
         t1 = time.monotonic_ns()
         if st == "ok":
             tag, arr = res
-            if tag == "*" and arr and len(arr) >= 2:
-                out = (int(arr[0][1]), int(arr[1][1]))
+            if tag == "*" and arr and len(arr) >= 3:
+                out = (int(arr[0][1]), int(arr[1][1]), int(arr[2][1]))
             else:
                 st, out = "fail", res
         else:
@@ -284,6 +284,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--ssh-cmd", default="ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5", help="SSH command prefix")
     ap.add_argument("--restart-script", default="/tmp/start_towerd.sh", help="Remote script to restart towerd after SIGKILL")
     ap.add_argument("--iface", default="ens4", help="Network interface for tc netem")
+    ap.add_argument("--target-pid", type=int, default=-1, help="Partition ID to fault (-1 = auto)")
     ap.add_argument("--seed", type=int, default=20260420, help="Deterministic RNG seed")
     ap.add_argument("--duration", type=float, default=6.0, help="Seconds per fault phase")
     ap.add_argument("--json-out", default="", help="Optional JSON report path")
@@ -295,7 +296,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     reports: List[Dict[str, Any]] = []
 
     topo = query_topology(endpoints)
-    target_pid = 0
+    g0_leader = 0
+    for _, (h, p) in endpoints.items():
+        try:
+            c = cq.RespConn(p, host=h, timeout=1.5)
+            try:
+                tag, val = c.cmd("G0.STATUS")
+            finally:
+                c.close()
+            if tag == "$" and val:
+                kv = cq.parse_kv(val)
+                lid = kv.get("leader") or kv.get("leader_id") or kv.get("raft_leader")
+                if lid and lid.isdigit() and int(lid) > 0:
+                    g0_leader = int(lid)
+                    break
+        except OSError:
+            continue
+    target_pid = (
+        args.target_pid
+        if args.target_pid >= 0
+        else next((pid for pid, info in sorted(topo.items()) if info["primary"] != g0_leader), 0)
+    )
+    print(f"[multihost_chaos] g0_leader={g0_leader}, target_pid={target_pid} (primary={topo[target_pid]['primary']})", flush=True)
     lo, hi = topo[target_pid]["slots"]
     first_h, first_p = next(iter(endpoints.values()))
 
@@ -326,13 +348,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     old_p = topo[target_pid]["primary"]
     old_host, old_port = endpoints[old_p]
     peer_ips = [h for nid, (h, _) in endpoints.items() if nid != old_p]
+    ports_csv = f"{old_port},{args.repl_port}"
     drop_cmds = " && ".join(
-        f"sudo iptables -I OUTPUT -d {ip} -j DROP && sudo iptables -I INPUT -s {ip} -j DROP"
+        f"sudo iptables -I OUTPUT -p tcp -d {ip} -m multiport --dports {ports_csv} -j DROP && "
+        f"sudo iptables -I OUTPUT -p tcp -d {ip} -m multiport --sports {ports_csv} -j DROP && "
+        f"sudo iptables -I INPUT -p tcp -s {ip} -m multiport --dports {ports_csv} -j DROP && "
+        f"sudo iptables -I INPUT -p tcp -s {ip} -m multiport --sports {ports_csv} -j DROP"
         for ip in peer_ips
     )
     heal_cmds = " ; ".join(
-        f"sudo iptables -D OUTPUT -d {ip} -j DROP 2>/dev/null || true ; "
-        f"sudo iptables -D INPUT -s {ip} -j DROP 2>/dev/null || true"
+        f"sudo iptables -D OUTPUT -p tcp -d {ip} -m multiport --dports {ports_csv} -j DROP 2>/dev/null || true ; "
+        f"sudo iptables -D OUTPUT -p tcp -d {ip} -m multiport --sports {ports_csv} -j DROP 2>/dev/null || true ; "
+        f"sudo iptables -D INPUT -p tcp -s {ip} -m multiport --dports {ports_csv} -j DROP 2>/dev/null || true ; "
+        f"sudo iptables -D INPUT -p tcp -s {ip} -m multiport --sports {ports_csv} -j DROP 2>/dev/null || true"
         for ip in peer_ips
     )
 

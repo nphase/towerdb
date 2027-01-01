@@ -567,6 +567,8 @@ struct Server {
                             repl_transport->send_batch_to(ev.from_node, frame);
                     }
                 } else {
+                    if (!engine->can_visit_committed())
+                        break;
                     const uint64_t now = now_ms();
                     auto& last = last_live_export_ms[ev.from_node];
                     if (last != 0 && now < last + 250)

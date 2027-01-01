@@ -339,6 +339,10 @@ class Engine {
     void checkpoint();
     // For fenced offline readers. Walk in physical log order with bounded
     // read-ahead. Include current expired values until actually removed.
+    bool can_visit_committed() const noexcept {
+        return !dirty && !pending_commit.valid() && !collecting && staged.empty() &&
+               !retirement.retired && !copying() && active.pending.empty();
+    }
     void visit_committed(const std::function<void(const Record&)>& visitor);
     template <class Visitor> void visit(Visitor visitor) {
         for (size_t i = 0; i < active.index.slots(); ++i)
