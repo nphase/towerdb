@@ -9,16 +9,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     cmake \
     pkg-config \
+    autoconf \
+    automake \
+    libtool \
+    git \
+    curl \
+    ca-certificates \
     libssl-dev \
     libuv1-dev \
-    libraft-dev \
     liburing-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
+COPY tools/install_raft.sh /src/tools/install_raft.sh
+RUN chmod +x /src/tools/install_raft.sh && /src/tools/install_raft.sh
+
 COPY . /src
 
-RUN cmake -S . -B build \
+RUN PKG_CONFIG_PATH=/usr/local/lib/pkgconfig cmake -S . -B build \
     -DCMAKE_BUILD_TYPE=Release \
     -DTOWER_RAFT=ON \
     && cmake --build build --target towerd towerctl -j"$(nproc)" \
@@ -34,15 +42,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     liburing2 \
     python3 \
     ca-certificates \
-    && (apt-get install -y --no-install-recommends libraft2 \
-        || apt-get install -y --no-install-recommends libraft0) \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=builder /usr/local/lib/libraft.so* /usr/local/lib/
 COPY --from=builder /src/build/towerd /usr/local/bin/towerd
 COPY --from=builder /src/build/towerctl /usr/local/bin/towerctl
 COPY --from=builder /src/tools/metrics_exporter.py /usr/local/bin/metrics_exporter.py
 
-RUN chmod 0755 /usr/local/bin/towerd /usr/local/bin/towerctl /usr/local/bin/metrics_exporter.py \
+RUN ldconfig \
+    && chmod 0755 /usr/local/bin/towerd /usr/local/bin/towerctl /usr/local/bin/metrics_exporter.py \
     && groupadd --system towerdb \
     && useradd --system --gid towerdb --home-dir /var/lib/towerdb --shell /usr/sbin/nologin towerdb \
     && mkdir -p /var/lib/towerdb /etc/towerdb \

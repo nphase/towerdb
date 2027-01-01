@@ -92,8 +92,10 @@ def validate_dockerfile() -> None:
     assert re.search(r"(?m)^FROM\s+ubuntu:24\.04\s+AS\s+builder\b", df), "missing ubuntu:24.04 builder stage"
     assert re.search(r"(?m)^FROM\s+ubuntu:24\.04\s+AS\s+runtime\b", df), "missing ubuntu:24.04 runtime stage"
 
-    for pkg in ("build-essential", "cmake", "pkg-config", "libssl-dev", "libuv1-dev", "libraft-dev", "liburing-dev"):
+    for pkg in ("build-essential", "cmake", "pkg-config", "libssl-dev", "libuv1-dev", "liburing-dev"):
         assert pkg in df, f"Dockerfile builder missing {pkg}"
+    assert "libraft-dev" not in df, "Dockerfile builder must build hardened cowsql/raft via install_raft.sh, not Ubuntu libraft-dev"
+    assert "install_raft.sh" in df, "Dockerfile builder must invoke tools/install_raft.sh"
     for flag in (
         "-DCMAKE_BUILD_TYPE=Release",
         "-DTOWER_RAFT=ON",
@@ -109,7 +111,9 @@ def validate_dockerfile() -> None:
         assert binary in df, f"Dockerfile missing runtime binary {binary}"
     for runtime_pkg in ("libssl3", "libuv1", "python3", "ca-certificates"):
         assert runtime_pkg in df, f"Dockerfile runtime missing {runtime_pkg}"
-    assert "libraft" in df, "Dockerfile runtime missing libraft runtime library"
+    assert "libraft.so" in df and "ldconfig" in df, (
+        "Dockerfile runtime must copy hardened libraft.so from builder and run ldconfig"
+    )
     assert re.search(r"(?m)^USER\s+towerdb\b", df), "Dockerfile must switch to non-root USER towerdb"
 
     expose_lines = re.findall(r"(?m)^EXPOSE\s+(.+)$", df)
@@ -298,6 +302,17 @@ def validate_k8s_statefulset() -> None:
     print("[ok] deploy/k8s-statefulset.yaml")
 
 
+def validate_install_raft_script() -> None:
+    script_path = REPO_ROOT / "tools" / "install_raft.sh"
+    assert script_path.is_file(), "missing tools/install_raft.sh"
+    assert script_path.stat().st_mode & 0o111, "tools/install_raft.sh must be executable"
+    text = script_path.read_text(encoding="utf-8")
+    assert text.startswith("#!/usr/bin/env bash"), "tools/install_raft.sh must use #!/usr/bin/env bash"
+    for token in ("cowsql/raft", "v0.22.1", "pkg-config", "ldconfig", "--enable-uv"):
+        assert token in text, f"tools/install_raft.sh missing {token}"
+    print("[ok] tools/install_raft.sh")
+
+
 def validate_readme() -> None:
     readme_path = REPO_ROOT / "deploy" / "README.md"
     assert readme_path.is_file(), "missing deploy/README.md"
@@ -314,6 +329,7 @@ def main() -> int:
 
     validate_grafana_dashboard(exported_metrics)
     validate_dockerfile()
+    validate_install_raft_script()
     validate_systemd_service()
     validate_prometheus_yml()
     validate_docker_compose()

@@ -23,16 +23,21 @@ jobs:
           sudo apt-get install -y \
             cmake \
             pkg-config \
+            autoconf \
+            automake \
+            libtool \
             libssl-dev \
             libuv1-dev \
-            libraft-dev \
             liburing-dev \
             python3-redis \
             openssl
 
+      - name: Install hardened cowsql/raft from source
+        run: ./tools/install_raft.sh
+
       - name: Configure & build (Release)
         run: |
-          cmake -S . -B build-release \
+          PKG_CONFIG_PATH=/usr/local/lib/pkgconfig cmake -S . -B build-release \
             -DCMAKE_BUILD_TYPE=Release \
             -DTOWER_RAFT=ON
           cmake --build build-release -j"$(nproc)" \
@@ -41,14 +46,14 @@ jobs:
       - name: Test (Release)
         run: |
           ctest --test-dir build-release --output-on-failure \
-            -R "^(device|cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|security_backup|chaos_linearizability)$"
+            -R "^(device|cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|security_backup|chaos_linearizability|deploy_validate)$"
 
       - name: Check fill results
         run: python3 -B tests/fill_results.py --check
 
       - name: Configure & build (ASan+UBSan)
         run: |
-          cmake -S . -B build-asan \
+          PKG_CONFIG_PATH=/usr/local/lib/pkgconfig cmake -S . -B build-asan \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DTOWER_RAFT=ON \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"

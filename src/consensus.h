@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
+// Hardened C wrapper around cowsql/raft (v0.22.1+) and its libuv transport.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
