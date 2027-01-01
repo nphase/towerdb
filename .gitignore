@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 /fuzz
 /corpus/
+cli/ui/web/node_modules/
+cli/ui/web/*.tsbuildinfo
+cli/bin/

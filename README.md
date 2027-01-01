@@ -73,7 +73,7 @@ mkdir -p build/demo
 ./build/towerd --file build/demo/db --port 6380 --durability durable --ring
 ```
 
-Connect with `redis-cli` or any Redis client:
+Connect with `redis-cli`, any Redis client, or the unified `tower` CLI:
 
 ```sh
 redis-cli -p 6380 SET profile:42 active EX 60
@@ -81,7 +81,39 @@ redis-cli -p 6380 GET profile:42
 redis-cli -p 6380 INCRLIMIT cap:user42 1 5 EX 86400
 ```
 
-Want a full 4-node cluster with Prometheus and Grafana? Run `docker compose -f deploy/docker-compose.cluster.yml up --build -d` (see [Getting Started](docs/getting-started.md) and [deploy/README.md](deploy/README.md)).
+Want a full 4-node cluster with TowerDB Studio, Prometheus, and Grafana? Run `docker compose -f deploy/docker-compose.cluster.yml up --build -d` (see [Getting Started](docs/getting-started.md) and [deploy/README.md](deploy/README.md)).
+
+### Unified CLI & Studio Web UI (`tower`)
+
+Build the single self-contained Go binary (with the React/Vite Studio Web UI embedded via `go:embed`):
+
+```sh
+make -C cli build   # builds React SPA into cli/ui/dist and compiles build/tower
+```
+
+Run the interactive REPL, direct KV/AdTech commands, TowerQL queries, namespace inspection, or the embedded Web UI:
+
+```sh
+# Interactive REPL (with -MOVED/-ASK routing, TLS 1.3 mTLS, ACL AUTH, and dot-commands)
+./build/tower -p 6380 repl
+
+# Direct KV, AdTech, telemetry, and cluster commands (add --json for JSON, -c for cluster routing)
+./build/tower -p 6380 set profiles:42 '{"tier":"gold"}' EX 3600
+./build/tower -p 6380 getmeta profiles:42
+./build/tower -p 6380 incrlimit caps:user42 1 5 EX 86400
+./build/tower -p 6380 info --watch 2
+./build/tower -p 6380 cluster status
+
+# SQL-like TowerQL queries & namespace catalog inspection (standalone or cluster-wide fan-out)
+./build/tower -p 6380 namespaces
+./build/tower -p 6380 describe profiles
+./build/tower -p 6380 query "SELECT namespace, COUNT(*) AS keys, SUM(bytes) AS bytes, P95(bytes) AS p95 FROM * GROUP BY namespace ORDER BY keys DESC"
+
+# Launch the embedded Studio Web UI (Live Telemetry, Cluster Topology, Catalog & Schemas, Query & Visualize, RESP Console, Maintenance & Security)
+./build/tower -p 6380 -c ui --listen 127.0.0.1:8080 --open
+```
+
+`towerctl` remains available for low-level and offline NVMe/file verification and recovery operations.
 
 ---
 
