@@ -1788,6 +1788,21 @@ template <class Clock> class BasicReactor {
         }
     }
 
+    bool target_has_pending_repl(const ReplyTarget* target) const noexcept {
+        if (!repl_state_ || !target)
+            return false;
+        for (const auto& p : repl_state_->pending_replies)
+            if (p.target == target)
+                return true;
+        for (const auto& w : repl_state_->turn_durable_waiters)
+            if (w.target == target)
+                return true;
+        for (const auto& w : repl_state_->turn_periodic_waiters)
+            if (w.target == target)
+                return true;
+        return false;
+    }
+
     void flush_repl_replies() {
         if (!repl_state_ || repl_state_->pending_replies.empty())
             return;
@@ -1795,13 +1810,16 @@ template <class Clock> class BasicReactor {
         for (auto it = q.begin(); it != q.end();) {
             if (repl_state_->quorum.is_committed(it->epoch, it->lsn, it->tier)) {
                 repl_state_->untrack_pending_keys(it->keys);
-                if (it->target) {
-                    it->target->awaiting_reply = false;
-                    it->target->append(std::move(it->reply));
-                    if (it->target->request)
-                        it->target->request->ready = clock.now();
-                }
+                auto* t = it->target;
+                std::string rep = std::move(it->reply);
                 it = q.erase(it);
+                if (t) {
+                    t->append(std::move(rep));
+                    if (!target_has_pending_repl(t))
+                        t->awaiting_reply = false;
+                    if (t->request)
+                        t->request->ready = clock.now();
+                }
             } else {
                 ++it;
             }
@@ -1870,6 +1888,49 @@ template <class Clock> class BasicReactor {
     }
     void enable_turn_durable_batch(bool on) noexcept { batch_turn_durable_ = on; }
 
+    bool can_pipeline_write(const ReplyTarget& target) const noexcept {
+        if (!batch_turn_durable_ || !repl_state_ || db.pending_keys || writer)
+            return false;
+        // Allow pipelining additional commands on the same connection only while
+        // its earlier replies are still accumulating in the current turn batch
+        // (capped at 64 so a single connection cannot starve others).
+        if (repl_state_->turn_durable_waiters.size() + repl_state_->turn_periodic_waiters.size() >=
+            64)
+            return false;
+        for (const auto& p : repl_state_->pending_replies)
+            if (p.target == &target)
+                return false;
+        return true;
+    }
+
+    bool append_fifo_if_waiting(ReplyTarget& target, std::string& reply) {
+        if (!target.awaiting_reply || !repl_state_)
+            return false;
+        for (auto it = repl_state_->turn_durable_waiters.rbegin();
+             it != repl_state_->turn_durable_waiters.rend(); ++it) {
+            if (it->target == &target) {
+                repl_state_->turn_durable_waiters.push_back({&target, std::move(reply), {}});
+                return true;
+            }
+        }
+        for (auto it = repl_state_->turn_periodic_waiters.rbegin();
+             it != repl_state_->turn_periodic_waiters.rend(); ++it) {
+            if (it->target == &target) {
+                repl_state_->turn_periodic_waiters.push_back({&target, std::move(reply), {}});
+                return true;
+            }
+        }
+        for (auto it = repl_state_->pending_replies.rbegin();
+             it != repl_state_->pending_replies.rend(); ++it) {
+            if (it->target == &target) {
+                repl_state_->pending_replies.push_back(
+                    {&target, it->epoch, it->lsn, it->tier, std::move(reply), {}});
+                return true;
+            }
+        }
+        return false;
+    }
+
     void flush_turn_durable() {
         if (!repl_state_)
             return;
@@ -1899,8 +1960,9 @@ template <class Clock> class BasicReactor {
                 for (auto& w : waiters) {
                     repl_state_->untrack_pending_keys(w.keys);
                     if (w.target) {
-                        w.target->awaiting_reply = false;
                         w.target->append(std::move(w.reply));
+                        if (!target_has_pending_repl(w.target))
+                            w.target->awaiting_reply = false;
                         if (w.target->request)
                             w.target->request->ready = clock.now();
                     }
@@ -2677,6 +2739,34 @@ template <class Clock> class BasicReactor {
                     if (flush == Time::max())
                         flush = clock.now() + interval;
                     if (tier == repl::ReplTier::periodic) {
+                        // Preserve strict per-connection FIFO if this connection already has
+                        // an earlier durable write in turn_durable_waiters.
+                        bool has_prior_durable = false;
+                        if (target.awaiting_reply) {
+                            for (const auto& w : repl_state_->turn_durable_waiters) {
+                                if (w.target == &target) {
+                                    has_prior_durable = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (has_prior_durable) {
+                            std::vector<std::string> mut_keys;
+                            mut_keys.reserve(repl_mutations.size());
+                            for (const auto& m : repl_mutations) {
+                                mut_keys.push_back(m.key);
+                                repl_state_->turn_durable_mutations.push_back(m);
+                            }
+                            repl_state_->track_pending_keys(mut_keys);
+                            repl_state_->turn_durable_wall_ms = repl_wall;
+                            repl_state_->turn_durable_waiters.push_back(
+                                {&target, std::move(reply), std::move(mut_keys)});
+                            if (profile)
+                                timing.command.add(clock.now() - started);
+                            if (repl_state_->turn_durable_waiters.size() >= 64)
+                                flush_turn_durable();
+                            return;
+                        }
                         std::vector<std::string> mut_keys;
                         mut_keys.reserve(repl_mutations.size());
                         for (const auto& m : repl_mutations) {
@@ -2700,14 +2790,16 @@ template <class Clock> class BasicReactor {
                             flush_turn_durable();
                         return;
                     }
-                    // ReplTier::async: reply immediately, coalesce outbound TWRPB01 frame per turn.
+                    // ReplTier::async: reply immediately (preserving FIFO if waiting), coalesce outbound TWRPB01 frame per turn.
                     for (const auto& m : repl_mutations)
                         repl_state_->turn_async_mutations.push_back(m);
                     repl_state_->turn_async_wall_ms = repl_wall;
-                    target.awaiting_reply = false;
-                    target.append(std::move(reply));
-                    if (target.request)
-                        target.request->ready = clock.now();
+                    if (!append_fifo_if_waiting(target, reply)) {
+                        target.awaiting_reply = false;
+                        target.append(std::move(reply));
+                        if (target.request)
+                            target.request->ready = clock.now();
+                    }
                     for (size_t i = 0; i < group_members; ++i) {
                         if (auto* f = group_followers[i]) {
                             f->awaiting_reply = false;
@@ -2870,6 +2962,8 @@ template <class Clock> class BasicReactor {
                 }
             }
         }
+        if (append_fifo_if_waiting(target, reply))
+            return;
         target.append(std::move(reply));
         if (target.request)
             target.request->ready = clock.now();

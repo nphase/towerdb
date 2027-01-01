@@ -245,14 +245,22 @@ int main(int argc, char** argv) try {
     const std::string prof_val(512, 'P');
     const std::string aud_val(256, 'A');
 
-    // Precompute key strings and node indices for zero-allocation hot loop.
+    // Precompute key strings, pre-encoded RESP wire frames, and node indices for zero-allocation hot loop.
     std::vector<std::string> prof_keys(static_cast<size_t>(n_keys));
     std::vector<std::string> aud_keys(static_cast<size_t>(n_keys));
+    std::vector<std::string> get_prof_wire(static_cast<size_t>(n_keys));
+    std::vector<std::string> getmeta_prof_wire(static_cast<size_t>(n_keys));
+    std::vector<std::string> set_prof_wire(static_cast<size_t>(n_keys));
+    std::vector<std::string> set_aud_wire(static_cast<size_t>(n_keys));
     std::vector<uint16_t> prof_node(static_cast<size_t>(n_keys));
     std::vector<uint16_t> aud_node(static_cast<size_t>(n_keys));
     for (int i = 0; i < n_keys; ++i) {
         prof_keys[i] = "profiles:u" + std::to_string(start_id + i);
         aud_keys[i] = "audiences:u" + std::to_string(start_id + i);
+        get_prof_wire[i] = encode_cmd({"GET", prof_keys[i]});
+        getmeta_prof_wire[i] = encode_cmd({"GETMETA", prof_keys[i]});
+        set_prof_wire[i] = encode_cmd({"SET", prof_keys[i], prof_val});
+        set_aud_wire[i] = encode_cmd({"SET", aud_keys[i], aud_val});
         prof_node[i] = sm.slot_to_node[tower::cluster::slot_of(prof_keys[i], tower::cluster::SlotScheme::crc16_16384)];
         aud_node[i] = sm.slot_to_node[tower::cluster::slot_of(aud_keys[i], tower::cluster::SlotScheme::crc16_16384)];
     }
@@ -304,13 +312,13 @@ int main(int argc, char** argv) try {
                 int hi = (t == threads - 1) ? n_keys : lo + per;
                 for (int i = lo; i < hi; ++i) {
                     size_t pn = prof_node[i];
-                    send_bufs[pn] += encode_cmd({"SET", prof_keys[i], prof_val});
+                    send_bufs[pn] += set_prof_wire[i];
                     pending_ops[pn].push_back(OP_SET_PROF);
                     if (static_cast<int>(pending_ops[pn].size()) >= pipeline)
                         flush_node(pn);
 
                     size_t an = aud_node[i];
-                    send_bufs[an] += encode_cmd({"SET", aud_keys[i], aud_val});
+                    send_bufs[an] += set_aud_wire[i];
                     pending_ops[an].push_back(OP_SET_AUD);
                     if (static_cast<int>(pending_ops[an].size()) >= pipeline)
                         flush_node(an);
@@ -321,13 +329,14 @@ int main(int argc, char** argv) try {
                 std::mt19937_64 rng(20261231ULL + static_cast<uint64_t>(t) * 997ULL +
                                     static_cast<uint64_t>(client_id) * 100003ULL);
                 const int hot_n = std::max(100, n_keys / 5);
-                // Precompute 32 frequency cap keys per thread
-                std::vector<std::string> cap_keys(32);
+                // Precompute 32 frequency cap keys + wire frames per thread
+                std::vector<std::string> cap_wire(32);
                 std::vector<uint16_t> cap_node(32);
                 for (int c = 0; c < 32; ++c) {
-                    cap_keys[c] = "frequency_caps:c" + std::to_string(client_id) + "_" +
-                                  std::to_string(t) + "_" + std::to_string(c);
-                    cap_node[c] = sm.slot_to_node[tower::cluster::slot_of(cap_keys[c], tower::cluster::SlotScheme::crc16_16384)];
+                    std::string ck = "frequency_caps:c" + std::to_string(client_id) + "_" +
+                                     std::to_string(t) + "_" + std::to_string(c);
+                    cap_wire[c] = encode_cmd({"INCRLIMIT", ck, "1", "100000"});
+                    cap_node[c] = sm.slot_to_node[tower::cluster::slot_of(ck, tower::cluster::SlotScheme::crc16_16384)];
                 }
                 const bool is_write_worker = split_conns && (threads >= 4) && (t >= (threads * 3) / 4);
                 const bool is_read_worker = split_conns && (threads >= 4) && !is_write_worker;
@@ -339,52 +348,52 @@ int main(int argc, char** argv) try {
                     if (is_write_worker) {
                         if (r < 55) {
                             size_t n = prof_node[kid];
-                            send_bufs[n] += encode_cmd({"SET", prof_keys[kid], prof_val});
+                            send_bufs[n] += set_prof_wire[kid];
                             pending_ops[n].push_back(OP_SET_PROF);
                             if (static_cast<int>(pending_ops[n].size()) >= pipeline)
                                 flush_node(n);
                         } else if (r < 75) {
                             size_t n = aud_node[kid];
-                            send_bufs[n] += encode_cmd({"SET", aud_keys[kid], aud_val});
+                            send_bufs[n] += set_aud_wire[kid];
                             pending_ops[n].push_back(OP_SET_AUD);
                             if (static_cast<int>(pending_ops[n].size()) >= pipeline)
                                 flush_node(n);
                         } else {
                             int c = kid & 31;
                             size_t n = cap_node[c];
-                            send_bufs[n] += encode_cmd({"INCRLIMIT", cap_keys[c], "1", "100000"});
+                            send_bufs[n] += cap_wire[c];
                             pending_ops[n].push_back(OP_INCR);
                             if (static_cast<int>(pending_ops[n].size()) >= pipeline)
                                 flush_node(n);
                         }
                     } else if (mode == "get" || (is_read_worker && r < 80) || (!is_read_worker && r < 68)) {
                         size_t n = prof_node[kid];
-                        send_bufs[n] += encode_cmd({"GET", prof_keys[kid]});
+                        send_bufs[n] += get_prof_wire[kid];
                         pending_ops[n].push_back(OP_GET);
                         if (static_cast<int>(pending_ops[n].size()) >= pipeline)
                             flush_node(n);
                     } else if (is_read_worker || r < 85) {
                         size_t n = prof_node[kid];
-                        send_bufs[n] += encode_cmd({"GETMETA", prof_keys[kid]});
+                        send_bufs[n] += getmeta_prof_wire[kid];
                         pending_ops[n].push_back(OP_GETMETA);
                         if (static_cast<int>(pending_ops[n].size()) >= pipeline)
                             flush_node(n);
                     } else if (r < 92) {
                         size_t n = prof_node[kid];
-                        send_bufs[n] += encode_cmd({"SET", prof_keys[kid], prof_val});
+                        send_bufs[n] += set_prof_wire[kid];
                         pending_ops[n].push_back(OP_SET_PROF);
                         if (static_cast<int>(pending_ops[n].size()) >= pipeline)
                             flush_node(n);
                     } else if (r < 96) {
                         size_t n = aud_node[kid];
-                        send_bufs[n] += encode_cmd({"SET", aud_keys[kid], aud_val});
+                        send_bufs[n] += set_aud_wire[kid];
                         pending_ops[n].push_back(OP_SET_AUD);
                         if (static_cast<int>(pending_ops[n].size()) >= pipeline)
                             flush_node(n);
                     } else {
                         int c = kid & 31;
                         size_t n = cap_node[c];
-                        send_bufs[n] += encode_cmd({"INCRLIMIT", cap_keys[c], "1", "100000"});
+                        send_bufs[n] += cap_wire[c];
                         pending_ops[n].push_back(OP_INCR);
                         if (static_cast<int>(pending_ops[n].size()) >= pipeline)
                             flush_node(n);

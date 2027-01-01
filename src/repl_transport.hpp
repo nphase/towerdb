@@ -278,6 +278,7 @@ class ReplTransport {
     std::vector<std::shared_ptr<ReplOwnerQueue>> queues_;
     int listen_fd_ = -1;
     int wakeup_[2]{-1, -1};
+    std::atomic<bool> wake_pending_{false};
 
     std::mutex out_mu_;
     std::deque<OutboundMsg> outbox_;
@@ -322,6 +323,8 @@ class ReplTransport {
     }
 
     void wake_io() {
+        if (wake_pending_.exchange(true, std::memory_order_acq_rel))
+            return;
         char b = 1;
         while (write(wakeup_[1], &b, 1) < 0 && errno == EINTR) {}
     }
@@ -799,6 +802,7 @@ class ReplTransport {
             if (pfds[1].revents & POLLIN) {
                 char buf[256];
                 while (read(wakeup_[0], buf, sizeof(buf)) > 0) {}
+                wake_pending_.store(false, std::memory_order_release);
             }
             if (pfds[0].revents & POLLIN) {
                 for (;;) {

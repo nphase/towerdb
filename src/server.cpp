@@ -1689,8 +1689,8 @@ struct Server {
             }
         }
 #endif
-        if (!c.eof && !c.quit && c.input.size() < 65536 && (events & (POLLIN | POLLHUP))) {
-            char buffer[16384];
+        if (!c.eof && !c.quit && c.input.size() < 262144 && (events & (POLLIN | POLLHUP))) {
+            char buffer[65536];
             ssize_t n;
 #ifdef TOWER_SERVER_TLS
             if (c.tls) {
@@ -1746,21 +1746,36 @@ struct Server {
         if (c.parse_ready()) {
             try {
                 Args a;
+                size_t consumed = 0;
+                const size_t max_batch =
+                    (cfg.cluster_mode && !cfg.trace_requests && !cfg.check_replies()) ? 64 : 1;
+                for (size_t step = 0; step < max_batch; ++step) {
+                    if (c.quit || c.output.size() >= 262144 || c.remote_pending())
+                        break;
+                    if (c.awaiting_reply && (!reactor || !reactor->can_pipeline_write(c)))
+                        break;
+                    a.clear();
 #ifdef TOWER_ADMISSION_CLOCK
-                if (timing)
-                    c.timing.parse_start = scratch::stamp();
+                    if (timing)
+                        c.timing.parse_start = scratch::stamp();
 #endif
-                size_t used = parse(c.input, a);
-                if (used) {
+                    const View remaining(c.input.data() + consumed, c.input.size() - consumed);
+                    size_t used = parse(remaining, a);
+                    if (!used) {
+                        if (remaining.size() >= 65536)
+                            throw ProtocolError("frame too large");
+                        break;
+                    }
 #ifdef TOWER_ADMISSION_CLOCK
                     if (timing)
                         c.timing.parsed = scratch::stamp();
 #endif
-                    c.input.erase(0, used);
+                    consumed += used;
                     dispatch(fd, c, std::move(a));
-                } else if (c.input.size() >= 65536)
-                    throw ProtocolError("frame too large");
-                c.needs_parse = used && !c.input.empty();
+                }
+                if (consumed)
+                    c.input.erase(0, consumed);
+                c.needs_parse = consumed && !c.input.empty();
             } catch (const ProtocolError&) {
                 c.output += "-ERR protocol error\r\n";
                 c.quit = true;
@@ -2412,7 +2427,7 @@ struct Server {
             }
             bool buffered = (inbox && inbox->depth) || backup_ready;
             for (auto& [fd, c] : clients) {
-                short mask = c.input.size() < 65536 && !c.quit && !c.eof ? POLLIN : 0;
+                short mask = c.input.size() < 262144 && !c.quit && !c.eof ? POLLIN : 0;
                 if (!c.output.empty())
                     mask |= POLLOUT;
 #ifdef TOWER_SERVER_TLS
