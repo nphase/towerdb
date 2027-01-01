@@ -350,17 +350,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     peer_ips = [h for nid, (h, _) in endpoints.items() if nid != old_p]
     ports_csv = f"{old_port},{args.repl_port}"
     drop_cmds = " && ".join(
-        f"sudo iptables -I OUTPUT -p tcp -d {ip} -m multiport --dports {ports_csv} -j DROP && "
-        f"sudo iptables -I OUTPUT -p tcp -d {ip} -m multiport --sports {ports_csv} -j DROP && "
-        f"sudo iptables -I INPUT -p tcp -s {ip} -m multiport --dports {ports_csv} -j DROP && "
-        f"sudo iptables -I INPUT -p tcp -s {ip} -m multiport --sports {ports_csv} -j DROP"
+        f"sudo iptables -I OUTPUT -p tcp -d {ip} -m multiport --dports {ports_csv} -j REJECT --reject-with tcp-reset && "
+        f"sudo iptables -I OUTPUT -p tcp -d {ip} -m multiport --sports {ports_csv} -j REJECT --reject-with tcp-reset && "
+        f"sudo iptables -I INPUT -p tcp -s {ip} -m multiport --dports {ports_csv} -j REJECT --reject-with tcp-reset && "
+        f"sudo iptables -I INPUT -p tcp -s {ip} -m multiport --sports {ports_csv} -j REJECT --reject-with tcp-reset"
         for ip in peer_ips
     )
     heal_cmds = " ; ".join(
-        f"sudo iptables -D OUTPUT -p tcp -d {ip} -m multiport --dports {ports_csv} -j DROP 2>/dev/null || true ; "
-        f"sudo iptables -D OUTPUT -p tcp -d {ip} -m multiport --sports {ports_csv} -j DROP 2>/dev/null || true ; "
-        f"sudo iptables -D INPUT -p tcp -s {ip} -m multiport --dports {ports_csv} -j DROP 2>/dev/null || true ; "
-        f"sudo iptables -D INPUT -p tcp -s {ip} -m multiport --sports {ports_csv} -j DROP 2>/dev/null || true"
+        f"sudo iptables -D OUTPUT -p tcp -d {ip} -m multiport --dports {ports_csv} -j REJECT --reject-with tcp-reset 2>/dev/null || true ; "
+        f"sudo iptables -D OUTPUT -p tcp -d {ip} -m multiport --sports {ports_csv} -j REJECT --reject-with tcp-reset 2>/dev/null || true ; "
+        f"sudo iptables -D INPUT -p tcp -s {ip} -m multiport --dports {ports_csv} -j REJECT --reject-with tcp-reset 2>/dev/null || true ; "
+        f"sudo iptables -D INPUT -p tcp -s {ip} -m multiport --sports {ports_csv} -j REJECT --reject-with tcp-reset 2>/dev/null || true"
         for ip in peer_ips
     )
 
@@ -445,7 +445,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     inc_key_b = pick_keys(f"mhc_b_inc_{args.seed}", 1)[0]
     for k in reg_keys_b:
         assert client_b.op_set(k, "init", 0).status == "ok"
-    assert client_b.op_set(cas_key_b, "cas0", 0).status == "ok"
+    assert client_b.op_cas(cas_key_b, "0", "cas0", 0).status == "ok"
 
     topo = query_topology(endpoints)
     kill_p = topo[target_pid]["primary"]
@@ -487,7 +487,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     client_b.refresh_slots()
     for k in reg_keys_b:
-        assert client_b.op_get(k, 0).status == "ok"
+        ev = client_b.op_get(k, 0)
+        assert ev.status == "ok", f"Scenario B final GET failed on {k}: {ev}"
     assert client_b.op_getmeta(cas_key_b, 0).status == "ok"
     ev_inc_b = client_b.op_get(inc_key_b, 0)
     assert ev_inc_b.status == "ok"
@@ -523,7 +524,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     cas_keys_c = pick_keys(f"mhc_c_cas_{args.seed}", 2)
     inc_key_c = pick_keys(f"mhc_c_inc_{args.seed}", 1)[0]
     for k in cas_keys_c:
-        assert client_c.op_set(k, "init", 0).status == "ok"
+        assert client_c.op_cas(k, "0", "init", 0).status == "ok"
 
     topo = query_topology(endpoints)
     jitter_nodes = [endpoints[nid][0] for nid in topo[target_pid]["replicas"]]
