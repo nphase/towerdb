@@ -311,7 +311,7 @@ inline int pick_drain_target(const G0Topology& topo, const G0PartitionEntry& par
 
 inline void usage_error() {
     throw std::invalid_argument(
-        "usage: towerctl cluster <status|add-replica|remove-replica|rebalance|split|failover|drain> "
+        "usage: towerctl cluster <status|add-replica|remove-replica|rebalance|split|migrate-slots|failover|drain> "
         "[--tls CA CERT KEY] [--password PASS] HOST PORT [args...]");
 }
 
@@ -446,6 +446,145 @@ inline int run_cli(int argc, char** argv) {
         require_ok("G0.SPLIT_PARTITION", r);
         std::cout << "split src_part=" << src_pid << " new_part=" << format_resp_reply(r) << '\n';
         return 0;
+    }
+
+    if (sub == "migrate-slots") {
+        if (pos.size() != 6)
+            throw std::invalid_argument(
+                "usage: towerctl cluster migrate-slots HOST PORT SRC_PID DST_PID SLOT_LO SLOT_HI");
+        uint32_t src_pid = 0, dst_pid = 0, slot_lo = 0, slot_hi = 0;
+        if (!detail::parse_num(pos[2], src_pid))
+            throw std::invalid_argument("invalid SRC_PID: " + pos[2]);
+        if (!detail::parse_num(pos[3], dst_pid))
+            throw std::invalid_argument("invalid DST_PID: " + pos[3]);
+        if (!detail::parse_num(pos[4], slot_lo))
+            throw std::invalid_argument("invalid SLOT_LO: " + pos[4]);
+        if (!detail::parse_num(pos[5], slot_hi))
+            throw std::invalid_argument("invalid SLOT_HI: " + pos[5]);
+        if (src_pid == dst_pid)
+            throw std::invalid_argument("SRC_PID and DST_PID must be different");
+        if (slot_lo > slot_hi)
+            throw std::invalid_argument("SLOT_LO must be <= SLOT_HI");
+
+        auto tr = call_g0(ep, tls, password, {"G0.TOPOLOGY"});
+        require_ok("G0.TOPOLOGY", tr);
+        if (tr.kind != rebalance::RespValue::Kind::bulk)
+            throw std::runtime_error("unexpected G0.TOPOLOGY reply type");
+        auto topo = parse_g0_topology(tr.text);
+        const uint32_t max_slots = topo.slots ? topo.slots : cluster::redis_cluster_slots;
+        if (slot_hi >= max_slots)
+            throw std::invalid_argument("SLOT_HI out of range for cluster slot count");
+
+        const G0PartitionEntry* src_part = nullptr;
+        const G0PartitionEntry* dst_part = nullptr;
+        for (const auto& p : topo.partitions) {
+            if (p.partition_id == src_pid)
+                src_part = &p;
+            if (p.partition_id == dst_pid)
+                dst_part = &p;
+        }
+        if (!src_part)
+            throw std::runtime_error("source partition not found: " + std::to_string(src_pid));
+        if (!dst_part)
+            throw std::runtime_error("destination partition not found: " + std::to_string(dst_pid));
+
+        auto src_it = topo.nodes.find(src_part->primary_node);
+        auto dst_it = topo.nodes.find(dst_part->primary_node);
+        if (src_it == topo.nodes.end() || !src_it->second.alive)
+            throw std::runtime_error("source primary node unavailable for partition " +
+                                     std::to_string(src_pid));
+        if (dst_it == topo.nodes.end() || !dst_it->second.alive)
+            throw std::runtime_error("destination primary node unavailable for partition " +
+                                     std::to_string(dst_pid));
+
+        auto make_g0_conn = [&]() {
+            return std::make_unique<rebalance::ClusterConn>(ep.host, ep.port, tls, password);
+        };
+        auto g0_conn = make_g0_conn();
+        auto call_g0_reused = [&](const std::vector<std::string>& args) {
+            rebalance::RespValue last;
+            for (int attempt = 0; attempt < 8; ++attempt) {
+                try {
+                    last = g0_conn->call(args);
+                } catch (const std::exception&) {
+                    if (attempt == 7)
+                        throw;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    g0_conn = make_g0_conn();
+                    continue;
+                }
+                if (last.kind == rebalance::RespValue::Kind::error &&
+                    last.text.starts_with("TRYAGAIN")) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    continue;
+                }
+                return last;
+            }
+            return last;
+        };
+
+        const std::string dst_pid_str = std::to_string(dst_pid);
+        uint32_t marked_end = slot_lo;
+        try {
+            // 1. Mark [slot_lo, slot_hi] migrating to dst_pid.
+            for (uint32_t s = slot_lo; s <= slot_hi; ++s) {
+                auto r = call_g0_reused({"G0.SET_MIGRATING", std::to_string(s), dst_pid_str});
+                require_ok("G0.SET_MIGRATING", r);
+                marked_end = s + 1;
+            }
+
+            // 2. Export live keys in [slot_lo, slot_hi] from SRC_PID primary.
+            rebalance::ClusterConn src_conn(src_it->second.host, src_it->second.client_port,
+                                            tls, password);
+            auto exp = src_conn.call({"TOWER.SLOT.EXPORT", std::to_string(slot_lo),
+                                      std::to_string(slot_hi), std::to_string(src_pid)});
+            require_ok("TOWER.SLOT.EXPORT", exp);
+            if (exp.kind != rebalance::RespValue::Kind::array)
+                throw std::runtime_error("unexpected TOWER.SLOT.EXPORT reply type");
+
+            // 3. Import exported TWRLIVE1 frames onto DST_PID primary.
+            rebalance::ClusterConn dst_conn(dst_it->second.host, dst_it->second.client_port,
+                                            tls, password);
+            int64_t imported = 0;
+            for (const auto& item : exp.items) {
+                if (item.kind != rebalance::RespValue::Kind::bulk)
+                    throw std::runtime_error("unexpected frame entry type in TOWER.SLOT.EXPORT");
+                auto imp = dst_conn.call({"TOWER.BACKUP.IMPORT", item.text});
+                require_ok("TOWER.BACKUP.IMPORT", imp);
+                if (imp.kind != rebalance::RespValue::Kind::integer)
+                    throw std::runtime_error("unexpected TOWER.BACKUP.IMPORT reply type");
+                imported += imp.number;
+            }
+
+            // 4. Clear migrating state for [slot_lo, slot_hi].
+            for (uint32_t s = slot_lo; s <= slot_hi; ++s) {
+                auto r = call_g0_reused({"G0.CLEAR_MIGRATING", std::to_string(s)});
+                require_ok("G0.CLEAR_MIGRATING", r);
+            }
+            marked_end = slot_lo;
+
+            // 5. Prune migrated keys from SRC_PID primary.
+            auto pr = src_conn.call({"TOWER.SLOT.PRUNE", std::to_string(slot_lo),
+                                     std::to_string(slot_hi), std::to_string(src_pid)});
+            require_ok("TOWER.SLOT.PRUNE", pr);
+            if (pr.kind != rebalance::RespValue::Kind::integer)
+                throw std::runtime_error("unexpected TOWER.SLOT.PRUNE reply type");
+
+            std::cout << "migrate-slots src_part=" << src_pid << " dst_part=" << dst_pid
+                      << " slots=" << slot_lo << '-' << slot_hi
+                      << " frames=" << exp.items.size()
+                      << " imported=" << imported
+                      << " pruned=" << pr.number << '\n';
+            return 0;
+        } catch (...) {
+            for (uint32_t s = slot_lo; s < marked_end; ++s) {
+                try {
+                    (void)call_g0_reused({"G0.CLEAR_MIGRATING", std::to_string(s)});
+                } catch (...) {
+                }
+            }
+            throw;
+        }
     }
 
     if (sub == "failover") {

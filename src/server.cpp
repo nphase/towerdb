@@ -787,6 +787,32 @@ struct Server {
                                              [this, frame = std::move(frame)] {
                                                  return exec_local_backup_import(frame);
                                              });
+            } else if (reactor && !job->args.empty() && job->args[0] == "TOWER.SLOT.EXPORT_SHARD" &&
+                       (job->args.size() == 3 || job->args.size() == 4)) {
+                uint16_t slo = 0, shi = 0;
+                std::optional<uint32_t> fpid;
+                if (!parse_slot_range_args(job->args, slo, shi, fpid)) {
+                    target.append("-ERR invalid slot range\r\n");
+                    accepted = true;
+                } else {
+                    accepted = reactor->dispatch(target, job->args, false, false,
+                                                 [this, slo, shi, fpid] {
+                                                     return exec_local_slot_export(slo, shi, fpid, false);
+                                                 });
+                }
+            } else if (reactor && !job->args.empty() && job->args[0] == "TOWER.SLOT.PRUNE_SHARD" &&
+                       (job->args.size() == 3 || job->args.size() == 4)) {
+                uint16_t slo = 0, shi = 0;
+                std::optional<uint32_t> fpid;
+                if (!parse_slot_range_args(job->args, slo, shi, fpid)) {
+                    target.append("-ERR invalid slot range\r\n");
+                    accepted = true;
+                } else {
+                    accepted = reactor->dispatch(target, job->args, false, false,
+                                                 [this, slo, shi, fpid] {
+                                                     return exec_local_slot_prune(slo, shi, fpid);
+                                                 });
+                }
             } else if (cfg.repl_node_id > 0 && reactor && reactor->repl_enabled() &&
                 !job->args.empty() && upper(job->args[0]).starts_with("TOWER.REPL.")) {
                 Args cmd = job->args;
@@ -892,6 +918,137 @@ struct Server {
                 ep = std::max<uint64_t>(1, reactor->repl_replica()->current_epoch());
             auto frames = export_engine_backup_frames(*engine, active_partition_id(), ep, now_ms());
             return as_resp ? encode_backup_resp_array(frames) : pack_backup_frames_internal(frames);
+        } catch (const std::exception& e) {
+            return std::string("-ERR ") + e.what() + "\r\n";
+        }
+    }
+    static bool parse_slot_range_args(const Args& a, uint16_t& slot_lo, uint16_t& slot_hi,
+                                      std::optional<uint32_t>& filter_pid) {
+        if (a.size() != 3 && a.size() != 4)
+            return false;
+        auto parse_u32 = [](View s, uint32_t& out) {
+            if (s.empty())
+                return false;
+            uint32_t v = 0;
+            auto r = std::from_chars(s.data(), s.data() + s.size(), v);
+            if (r.ec != std::errc{} || r.ptr != s.data() + s.size())
+                return false;
+            out = v;
+            return true;
+        };
+        uint32_t lo = 0, hi = 0;
+        if (!parse_u32(a[1], lo) || !parse_u32(a[2], hi))
+            return false;
+        if (lo > hi || hi >= cluster::redis_cluster_slots)
+            return false;
+        slot_lo = static_cast<uint16_t>(lo);
+        slot_hi = static_cast<uint16_t>(hi);
+        filter_pid.reset();
+        if (a.size() == 4) {
+            uint32_t pid = 0;
+            if (!parse_u32(a[3], pid))
+                return false;
+            filter_pid = pid;
+        }
+        return true;
+    }
+    static std::vector<std::string> export_engine_slot_frames(Engine& eng, uint32_t partition_id,
+                                                              uint64_t epoch, uint64_t now,
+                                                              uint16_t slot_lo, uint16_t slot_hi) {
+        while (eng.copying())
+            eng.maintain(now, 64);
+        eng.commit();
+
+        constexpr size_t kMaxChunkBytes = 48 * 1024;
+        constexpr size_t kMaxChunkRecords = 512;
+        std::vector<std::string> frames;
+        repl::LivePartitionChunk current;
+        current.partition_id = partition_id;
+        current.epoch = epoch ? epoch : 1;
+        current.base_lsn = 0;
+        current.chunk_index = 0;
+        current.final_chunk = false;
+        size_t est_bytes = repl::LivePartitionChunk::min_encoded_bytes;
+
+        eng.visit_committed([&](const Record& r) {
+            if (r.deleted || (r.expires && r.expires <= now))
+                return;
+            const uint16_t slot = cluster::slot_of(r.key, cluster::SlotScheme::crc16_16384);
+            if (slot < slot_lo || slot > slot_hi)
+                return;
+            const size_t rec_bytes = 14 + r.key.size() + r.value.size();
+            if (!current.records.empty() &&
+                (current.records.size() >= kMaxChunkRecords || est_bytes + rec_bytes > kMaxChunkBytes)) {
+                frames.push_back(current.encode());
+                current.records.clear();
+                ++current.chunk_index;
+                est_bytes = repl::LivePartitionChunk::min_encoded_bytes;
+            }
+            current.records.push_back(r);
+            est_bytes += rec_bytes;
+        });
+
+        if (!current.records.empty()) {
+            current.final_chunk = true;
+            frames.push_back(current.encode());
+        }
+        return frames;
+    }
+    std::string exec_local_slot_export(uint16_t slot_lo, uint16_t slot_hi,
+                                       std::optional<uint32_t> filter_pid, bool as_resp) {
+        try {
+            if (filter_pid && active_partition_id() != *filter_pid) {
+                std::vector<std::string> empty;
+                return as_resp ? encode_backup_resp_array(empty) : pack_backup_frames_internal(empty);
+            }
+            uint64_t ep = 1;
+            if (reactor && reactor->repl_enabled() && reactor->repl_replica())
+                ep = std::max<uint64_t>(1, reactor->repl_replica()->current_epoch());
+            auto frames = export_engine_slot_frames(*engine, active_partition_id(), ep, now_ms(),
+                                                    slot_lo, slot_hi);
+            return as_resp ? encode_backup_resp_array(frames) : pack_backup_frames_internal(frames);
+        } catch (const std::exception& e) {
+            return std::string("-ERR ") + e.what() + "\r\n";
+        }
+    }
+    std::string exec_local_slot_prune(uint16_t slot_lo, uint16_t slot_hi,
+                                      std::optional<uint32_t> filter_pid) {
+        try {
+            if (filter_pid && active_partition_id() != *filter_pid)
+                return integer(0);
+            const uint64_t now = now_ms();
+            while (engine->copying())
+                engine->maintain(now, 64);
+            engine->commit();
+
+            std::vector<Record> tombstones;
+            engine->visit_committed([&](const Record& r) {
+                if (r.deleted || (r.expires && r.expires <= now))
+                    return;
+                const uint16_t slot = cluster::slot_of(r.key, cluster::SlotScheme::crc16_16384);
+                if (slot >= slot_lo && slot <= slot_hi)
+                    tombstones.push_back(Record{r.key, {}, 0, true});
+            });
+
+            const int64_t pruned = static_cast<int64_t>(tombstones.size());
+            constexpr size_t kApplyChunk = 32;
+            size_t pos = 0;
+            while (pos < tombstones.size()) {
+                if (engine->needs_cleaning()) {
+                    engine->checkpoint();
+                    while (engine->copying())
+                        engine->maintain(now, 64);
+                }
+                const size_t n = std::min(kApplyChunk, tombstones.size() - pos);
+                std::vector<Record> slice;
+                slice.reserve(n);
+                for (size_t j = 0; j < n; ++j)
+                    slice.push_back(std::move(tombstones[pos + j]));
+                pos += n;
+                engine->batch(std::move(slice));
+                engine->commit();
+            }
+            return integer(pruned);
         } catch (const std::exception& e) {
             return std::string("-ERR ") + e.what() + "\r\n";
         }
@@ -1380,6 +1537,62 @@ struct Server {
             client.pending = pb.done.get_future();
             return;
         }
+        if (op == "TOWER.SLOT.EXPORT") {
+            if (a.size() != 3 && a.size() != 4) {
+                out += "-ERR wrong number of arguments for 'TOWER.SLOT.EXPORT'\r\n";
+                return;
+            }
+            uint16_t slot_lo = 0, slot_hi = 0;
+            std::optional<uint32_t> filter_pid;
+            if (!parse_slot_range_args(a, slot_lo, slot_hi, filter_pid)) {
+                out += "-ERR invalid slot range\r\n";
+                return;
+            }
+            if (!reactor) {
+                out += "-ERR TOWER.SLOT.EXPORT requires --reactor mode\r\n";
+                return;
+            }
+            if (!group) {
+                if (!reactor->dispatch(client, a, client.resp3, false,
+                                       [this, slot_lo, slot_hi, filter_pid] {
+                                           return exec_local_slot_export(slot_lo, slot_hi, filter_pid, true);
+                                       })) {
+                    ++rejected;
+                    out += "-BUSY shard queue full\r\n";
+                }
+                return;
+            }
+            auto& pb = pending_backups.emplace_back();
+            pb.is_import = false;
+            pb.has_local = true;
+            if (!reactor->dispatch(pb.local_target, a, false, false,
+                                   [this, slot_lo, slot_hi, filter_pid] {
+                                       return exec_local_slot_export(slot_lo, slot_hi, filter_pid, false);
+                                   })) {
+                pending_backups.pop_back();
+                inbox->rejected = ++rejected;
+                out += "-BUSY shard queue full\r\n";
+                return;
+            }
+            Args shard_cmd = {"TOWER.SLOT.EXPORT_SHARD", std::to_string(slot_lo),
+                              std::to_string(slot_hi)};
+            if (filter_pid)
+                shard_cmd.push_back(std::to_string(*filter_pid));
+            for (size_t i = 0; i < cfg.shards; ++i) {
+                if (i == owner)
+                    continue;
+                auto fut = group->inboxes[i].post(owner, shard_cmd, false, false);
+                if (!fut.valid()) {
+                    pb.remotes.clear();
+                    pb.done.set_value("-BUSY reactor inbox full\r\n");
+                    client.pending = pb.done.get_future();
+                    return;
+                }
+                pb.remotes.push_back(std::move(fut));
+            }
+            client.pending = pb.done.get_future();
+            return;
+        }
         // Check before routing so no worker, local or forwarded reactor can
         // execute a mutation. New storage commands require explicit review.
         if (cfg.read_only() && op != "GET" && op != "GETMETA" && op != "MGET" && op != mget_pttl &&
@@ -1462,6 +1675,62 @@ struct Server {
                 pending_backups.pop_back();
                 out += integer(0);
                 return;
+            }
+            client.pending = pb.done.get_future();
+            return;
+        }
+        if (op == "TOWER.SLOT.PRUNE") {
+            if (a.size() != 3 && a.size() != 4) {
+                out += "-ERR wrong number of arguments for 'TOWER.SLOT.PRUNE'\r\n";
+                return;
+            }
+            uint16_t slot_lo = 0, slot_hi = 0;
+            std::optional<uint32_t> filter_pid;
+            if (!parse_slot_range_args(a, slot_lo, slot_hi, filter_pid)) {
+                out += "-ERR invalid slot range\r\n";
+                return;
+            }
+            if (!reactor) {
+                out += "-ERR TOWER.SLOT.PRUNE requires --reactor mode\r\n";
+                return;
+            }
+            if (!group) {
+                if (!reactor->dispatch(client, a, client.resp3, false,
+                                       [this, slot_lo, slot_hi, filter_pid] {
+                                           return exec_local_slot_prune(slot_lo, slot_hi, filter_pid);
+                                       })) {
+                    ++rejected;
+                    out += "-BUSY shard queue full\r\n";
+                }
+                return;
+            }
+            auto& pb = pending_backups.emplace_back();
+            pb.is_import = true;
+            pb.has_local = true;
+            if (!reactor->dispatch(pb.local_target, a, false, false,
+                                   [this, slot_lo, slot_hi, filter_pid] {
+                                       return exec_local_slot_prune(slot_lo, slot_hi, filter_pid);
+                                   })) {
+                pending_backups.pop_back();
+                inbox->rejected = ++rejected;
+                out += "-BUSY shard queue full\r\n";
+                return;
+            }
+            Args shard_cmd = {"TOWER.SLOT.PRUNE_SHARD", std::to_string(slot_lo),
+                              std::to_string(slot_hi)};
+            if (filter_pid)
+                shard_cmd.push_back(std::to_string(*filter_pid));
+            for (size_t i = 0; i < cfg.shards; ++i) {
+                if (i == owner)
+                    continue;
+                auto fut = group->inboxes[i].post(owner, shard_cmd, false, false);
+                if (!fut.valid()) {
+                    pb.remotes.clear();
+                    pb.done.set_value("-BUSY reactor inbox full\r\n");
+                    client.pending = pb.done.get_future();
+                    return;
+                }
+                pb.remotes.push_back(std::move(fut));
             }
             client.pending = pb.done.get_future();
             return;
