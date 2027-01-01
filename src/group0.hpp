@@ -78,12 +78,16 @@ struct PartitionPlacement {
     std::vector<int> replicas; // All replicas holding this partition (primary first, unique)
     std::vector<int> isr;      // In-Sync Replicas (non-empty subset of replicas)
     uint64_t lease_until_ms = 0;
+    uint16_t slot_lo = 0;
+    uint16_t slot_hi = 0;
+    bool has_explicit_slots = false;
 
     bool operator==(const PartitionPlacement&) const = default;
 };
 
 struct Group0State {
     static constexpr View snapshot_magic = "TWRG0_1";
+    static constexpr View ext_magic = "EXT2";
     static constexpr uint32_t max_owner_cores = 1024;
     static constexpr size_t max_host_len = 256;
     static constexpr size_t max_ns_name_len = 128;
@@ -98,6 +102,7 @@ struct Group0State {
     std::map<int, NodeInfo> nodes;
     std::map<std::string, NamespacePolicyMeta> namespaces;
     std::vector<PartitionPlacement> partitions;
+    std::map<uint16_t, uint32_t> migrating_slots; // slot -> target partition_id for -ASK redirection
 
     explicit Group0State(SlotScheme scheme = SlotScheme::crc16_16384,
                          uint64_t lease_ms = 500,
@@ -113,6 +118,12 @@ struct Group0State {
         const size_t nslots = slot_count(slot_scheme);
         if (slot >= nslots)
             throw std::out_of_range("slot out of range for Group0 slot scheme");
+        if (partitions[0].has_explicit_slots) {
+            for (const auto& p : partitions) {
+                if (slot >= p.slot_lo && slot <= p.slot_hi)
+                    return p.partition_id;
+            }
+        }
         return static_cast<uint32_t>((static_cast<uint64_t>(slot) * partitions.size()) / nslots);
     }
 
@@ -123,11 +134,25 @@ struct Group0State {
     std::pair<uint16_t, uint16_t> slot_range_of_partition(uint32_t pid) const {
         if (pid >= partitions.size())
             throw std::out_of_range("partition_id out of range");
+        if (partitions[pid].has_explicit_slots)
+            return {partitions[pid].slot_lo, partitions[pid].slot_hi};
         const uint64_t S = slot_count(slot_scheme);
         const uint64_t P = partitions.size();
         const uint64_t start = pid == 0 ? 0 : (static_cast<uint64_t>(pid) * S + P - 1) / P;
         const uint64_t end = ((static_cast<uint64_t>(pid) + 1) * S + P - 1) / P - 1;
         return {static_cast<uint16_t>(start), static_cast<uint16_t>(end)};
+    }
+
+    std::string ask_reply(uint16_t slot) const {
+        auto mit = migrating_slots.find(slot);
+        if (mit == migrating_slots.end() || mit->second >= partitions.size())
+            return moved_reply(slot);
+        const auto& dst = partitions[mit->second];
+        auto nit = nodes.find(dst.primary_node);
+        if (nit == nodes.end())
+            return "-TRYAGAIN migration target unknown\r\n";
+        return "-ASK " + std::to_string(slot) + " " + nit->second.host + ":" +
+               std::to_string(nit->second.client_port) + "\r\n";
     }
 
     std::string moved_reply(uint16_t slot) const {
@@ -380,6 +405,12 @@ struct Group0State {
             return apply_promote(args, now_ms);
         if (op == "G0.REBALANCE")
             return apply_rebalance(args);
+        if (op == "G0.SPLIT_PARTITION")
+            return apply_split_partition(args);
+        if (op == "G0.SET_MIGRATING")
+            return apply_set_migrating(args);
+        if (op == "G0.CLEAR_MIGRATING")
+            return apply_clear_migrating(args);
         if (op == "G0.TOPOLOGY")
             return args.size() == 1 ? bulk(topology_summary()) : "-ERR wrong number of arguments\r\n";
         if (op == "G0.CLUSTER_SLOTS")
@@ -445,6 +476,24 @@ struct Group0State {
             append_u32(out, static_cast<uint32_t>(p.isr.size()));
             for (int r : p.isr)
                 append_u32(out, static_cast<uint32_t>(r));
+        }
+
+        const bool has_ext =
+            (!partitions.empty() && partitions[0].has_explicit_slots) || !migrating_slots.empty();
+        if (has_ext) {
+            out.append(ext_magic.data(), ext_magic.size());
+            append_u32(out, static_cast<uint32_t>(partitions.size()));
+            for (const auto& p : partitions) {
+                const auto [lo, hi] = slot_range_of_partition(p.partition_id);
+                out.push_back(static_cast<char>(p.has_explicit_slots ? 1 : 0));
+                append_u32(out, lo);
+                append_u32(out, hi);
+            }
+            append_u32(out, static_cast<uint32_t>(migrating_slots.size()));
+            for (const auto& [slot, dst_pid] : migrating_slots) {
+                append_u32(out, slot);
+                append_u32(out, dst_pid);
+            }
         }
 
         append_u64(out, hash_key(out));
@@ -585,6 +634,33 @@ struct Group0State {
                 p.isr.push_back(iid);
             }
             tmp.partitions.push_back(std::move(p));
+        }
+
+        if (data.starts_with(ext_magic)) {
+            data.remove_prefix(ext_magic.size());
+            const uint32_t ext_parts = take_u32(data);
+            if (ext_parts != tmp.partitions.size())
+                throw std::runtime_error("ext partition count mismatch in group0 snapshot");
+            for (uint32_t i = 0; i < ext_parts; ++i) {
+                uint8_t exp = take_u8(data);
+                uint32_t lo = take_u32(data);
+                uint32_t hi = take_u32(data);
+                if (exp > 1 || lo > hi || hi >= slot_count(tmp.slot_scheme))
+                    throw std::runtime_error("invalid slot range in group0 snapshot");
+                tmp.partitions[i].has_explicit_slots = (exp != 0);
+                tmp.partitions[i].slot_lo = static_cast<uint16_t>(lo);
+                tmp.partitions[i].slot_hi = static_cast<uint16_t>(hi);
+            }
+            const uint32_t n_mig = take_u32(data);
+            if (n_mig > slot_count(tmp.slot_scheme))
+                throw std::runtime_error("excessive migrating slots in group0 snapshot");
+            for (uint32_t i = 0; i < n_mig; ++i) {
+                uint32_t s = take_u32(data);
+                uint32_t dst = take_u32(data);
+                if (s >= slot_count(tmp.slot_scheme) || dst >= tmp.partitions.size())
+                    throw std::runtime_error("invalid migrating slot in group0 snapshot");
+                tmp.migrating_slots[static_cast<uint16_t>(s)] = dst;
+            }
         }
 
         if (!data.empty())
@@ -1093,6 +1169,82 @@ struct Group0State {
         ++topology_epoch;
         ++part.epoch;
         return integer(static_cast<int64_t>(part.epoch));
+    }
+
+    // G0.SPLIT_PARTITION <src_pid> [split_slot]
+    // Splits src_pid's slot range [lo, hi] into [lo, mid] (src_pid) and [mid+1, hi] (new_pid).
+    std::string apply_split_partition(const Args& args) {
+        if (args.size() != 2 && args.size() != 3)
+            return "-ERR usage: G0.SPLIT_PARTITION src_pid [split_slot]\r\n";
+        uint32_t src_pid = 0;
+        if (!parse_int(args[1], src_pid) || src_pid >= partitions.size())
+            return "-ERR invalid src_pid\r\n";
+        if (partitions.size() >= slot_count(slot_scheme))
+            return "-ERR maximum partition count reached\r\n";
+
+        // Materialize explicit slot ranges on all existing partitions before splitting.
+        for (uint32_t i = 0; i < partitions.size(); ++i) {
+            if (!partitions[i].has_explicit_slots) {
+                auto [lo, hi] = slot_range_of_partition(i);
+                partitions[i].slot_lo = lo;
+                partitions[i].slot_hi = hi;
+                partitions[i].has_explicit_slots = true;
+            }
+        }
+        auto& src = partitions[src_pid];
+        if (src.slot_hi <= src.slot_lo)
+            return "-ERR partition holds only one slot and cannot be split\r\n";
+        uint32_t mid = (static_cast<uint32_t>(src.slot_lo) + static_cast<uint32_t>(src.slot_hi)) / 2;
+        if (args.size() == 3) {
+            if (!parse_int(args[2], mid) || mid < src.slot_lo || mid >= src.slot_hi)
+                return "-ERR split_slot must be in [slot_lo, slot_hi - 1]\r\n";
+        }
+
+        const uint32_t new_pid = static_cast<uint32_t>(partitions.size());
+        PartitionPlacement child;
+        child.partition_id = new_pid;
+        child.epoch = 1;
+        child.primary_node = src.primary_node;
+        child.owner_core = src.owner_core;
+        child.replicas = src.replicas;
+        child.isr = src.isr;
+        child.lease_until_ms = src.lease_until_ms;
+        child.slot_lo = static_cast<uint16_t>(mid + 1);
+        child.slot_hi = src.slot_hi;
+        child.has_explicit_slots = true;
+
+        src.slot_hi = static_cast<uint16_t>(mid);
+        ++src.epoch;
+        partitions.push_back(std::move(child));
+        partition_count = static_cast<uint32_t>(partitions.size());
+        ++topology_epoch;
+        return integer(static_cast<int64_t>(new_pid));
+    }
+
+    // G0.SET_MIGRATING <slot> <dst_pid>
+    std::string apply_set_migrating(const Args& args) {
+        if (args.size() != 3)
+            return "-ERR usage: G0.SET_MIGRATING slot dst_pid\r\n";
+        uint32_t slot = 0, dst_pid = 0;
+        if (!parse_int(args[1], slot) || slot >= slot_count(slot_scheme))
+            return "-ERR invalid slot\r\n";
+        if (!parse_int(args[2], dst_pid) || dst_pid >= partitions.size())
+            return "-ERR invalid dst_pid\r\n";
+        migrating_slots[static_cast<uint16_t>(slot)] = dst_pid;
+        ++topology_epoch;
+        return "+OK\r\n";
+    }
+
+    // G0.CLEAR_MIGRATING <slot>
+    std::string apply_clear_migrating(const Args& args) {
+        if (args.size() != 2)
+            return "-ERR usage: G0.CLEAR_MIGRATING slot\r\n";
+        uint32_t slot = 0;
+        if (!parse_int(args[1], slot) || slot >= slot_count(slot_scheme))
+            return "-ERR invalid slot\r\n";
+        migrating_slots.erase(static_cast<uint16_t>(slot));
+        ++topology_epoch;
+        return "+OK\r\n";
     }
 };
 

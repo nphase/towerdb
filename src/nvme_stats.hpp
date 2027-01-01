@@ -12,7 +12,7 @@ namespace tower {
 // Derive nested counts from a single read of each disjoint bucket.
 class NvmeStats {
   public:
-    static constexpr size_t tickets = 80;
+    static constexpr size_t tickets = 128;
     const bool phases;
     explicit NvmeStats(bool detailed = false) : phases(detailed) {}
 

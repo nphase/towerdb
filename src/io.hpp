@@ -23,7 +23,7 @@ using PageViews = std::array<std::string_view, 3>;
 // A completion may be borrowed only inside consume(). The reactor must copy
 // any bytes needed for socket output before releasing the slot.
 struct AsyncReader {
-    static constexpr size_t limit = 32;
+    static constexpr size_t limit = 64;
     // Keep foreground depth unchanged when checkpoint reads are enabled.
     static constexpr size_t copy_slots = 8;
     virtual ~AsyncReader() = default;

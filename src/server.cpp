@@ -146,7 +146,37 @@ struct Server {
         std::vector<std::string> chunks;
     };
     LiveImportState live_import;
+    struct OutboundLiveStream {
+        uint32_t partition_id = 0;
+        uint64_t epoch = 0;
+        uint64_t base_lsn = 0;
+        std::vector<std::string> chunks;
+        size_t next_to_send = 0;
+        size_t acked_up_to = 0;
+        uint64_t last_progress_ms = 0;
+    };
+    static constexpr size_t kLiveStreamWindow = 8;
+    std::map<int, OutboundLiveStream> outbound_live_streams;
     std::map<int, uint64_t> last_live_export_ms;
+
+    void pump_live_stream(int peer_id, uint64_t now) {
+        auto it = outbound_live_streams.find(peer_id);
+        if (it == outbound_live_streams.end() || !repl_transport)
+            return;
+        auto& st = it->second;
+        const size_t limit = std::min(st.chunks.size(), st.acked_up_to + kLiveStreamWindow);
+        while (st.next_to_send < limit) {
+            repl_transport->send_live_chunk(peer_id, st.partition_id, st.epoch,
+                                            static_cast<uint64_t>(st.next_to_send),
+                                            st.chunks[st.next_to_send]);
+            ++st.next_to_send;
+            st.last_progress_ms = now;
+        }
+        if (st.next_to_send == st.chunks.size() && st.acked_up_to >= st.chunks.size()) {
+            repl_transport->send_live_end(peer_id, st.partition_id, st.epoch, st.base_lsn);
+            outbound_live_streams.erase(it);
+        }
+    }
     std::vector<int> last_reconciled_isr;
     uint64_t last_g0_lease_until = 0;
     uint64_t last_reconcile_ms = 0;
@@ -155,6 +185,7 @@ struct Server {
     bool repl_force_live_catchup = false;
     int wake_write_fd = -1;
     std::set<int> readonly_clients;
+    std::set<int> asking_clients;
     std::map<int, const AclUser*> client_acls;
     struct PendingBackup {
         bool is_import = false;
@@ -570,6 +601,15 @@ struct Server {
                     if (!engine->can_visit_committed())
                         break;
                     const uint64_t now = now_ms();
+                    // If a paced TWRLIVE1 stream is already in flight to this peer, re-pump it
+                    // instead of re-exporting and overflowing ReplTransport's kMaxBuf.
+                    if (auto sit = outbound_live_streams.find(ev.from_node);
+                        sit != outbound_live_streams.end() &&
+                        sit->second.epoch == rep->current_epoch() &&
+                        now < sit->second.last_progress_ms + 3000) {
+                        pump_live_stream(ev.from_node, now);
+                        break;
+                    }
                     auto& last = last_live_export_ms[ev.from_node];
                     if (last != 0 && now < last + 250)
                         break;
@@ -578,13 +618,19 @@ struct Server {
                     maybe_persist_watermark();
                     repl_transport->send_live_begin(ev.from_node, stream.partition_id, stream.epoch,
                                                     stream.base_lsn);
-                    for (size_t i = 0; i < stream.encoded_chunks.size(); ++i) {
-                        repl_transport->send_live_chunk(ev.from_node, stream.partition_id,
-                                                        stream.epoch, static_cast<uint64_t>(i),
-                                                        stream.encoded_chunks[i]);
+                    if (stream.encoded_chunks.empty()) {
+                        repl_transport->send_live_end(ev.from_node, stream.partition_id,
+                                                      stream.epoch, stream.base_lsn);
+                    } else {
+                        OutboundLiveStream ols;
+                        ols.partition_id = stream.partition_id;
+                        ols.epoch = stream.epoch;
+                        ols.base_lsn = stream.base_lsn;
+                        ols.chunks = std::move(stream.encoded_chunks);
+                        ols.last_progress_ms = now;
+                        outbound_live_streams[ev.from_node] = std::move(ols);
+                        pump_live_stream(ev.from_node, now);
                     }
-                    repl_transport->send_live_end(ev.from_node, stream.partition_id, stream.epoch,
-                                                  stream.base_lsn);
                 }
                 break;
             }
@@ -599,7 +645,28 @@ struct Server {
             case repl::ReplWireType::live_chunk: {
                 if (live_import.active && ev.epoch == live_import.epoch &&
                     ev.from_node == live_import.from_node) {
-                    live_import.chunks.push_back(ev.payload);
+                    if (ev.after_lsn == live_import.chunks.size())
+                        live_import.chunks.push_back(ev.payload);
+                    if (ev.from_node > 0) {
+                        repl_transport->send_live_ack(
+                            ev.from_node, ev.partition_id, ev.epoch,
+                            static_cast<uint64_t>(live_import.chunks.size()));
+                    }
+                }
+                break;
+            }
+            case repl::ReplWireType::live_ack: {
+                if (ev.from_node > 0) {
+                    auto it = outbound_live_streams.find(ev.from_node);
+                    if (it != outbound_live_streams.end() && it->second.epoch == ev.epoch &&
+                        it->second.partition_id == ev.partition_id) {
+                        const size_t acked = static_cast<size_t>(ev.after_lsn);
+                        if (acked > it->second.acked_up_to) {
+                            it->second.acked_up_to = acked;
+                            it->second.last_progress_ms = now_ms();
+                        }
+                        pump_live_stream(ev.from_node, now_ms());
+                    }
                 }
                 break;
             }
@@ -1134,6 +1201,15 @@ struct Server {
             }
             return;
         }
+        if (op == "ASKING" && a.size() == 1) {
+            if (!cfg.cluster_mode) {
+                out += "-ERR This instance has cluster support disabled\r\n";
+                return;
+            }
+            asking_clients.insert(fd);
+            out += "+OK\r\n";
+            return;
+        }
         if (op == "READONLY" && a.size() == 1) {
             readonly_clients.insert(fd);
             out += "+OK\r\n";
@@ -1430,6 +1506,12 @@ struct Server {
             }
             const uint32_t pid = snap->partition_of_slot(slot);
             const auto& part = snap->partitions[pid];
+            const bool had_asking = asking_clients.erase(fd) > 0;
+            if (!had_asking && snap->migrating_slots.contains(slot) &&
+                part.primary_node == cfg.repl_node_id) {
+                out += snap->ask_reply(slot);
+                return;
+            }
             if (repl_transport && snap->partitions.size() > cfg.shards) {
                 const int32_t own = repl_transport->owner_for_partition(pid);
                 id = (own >= 0 && static_cast<size_t>(own) < cfg.shards) ? static_cast<size_t>(own)

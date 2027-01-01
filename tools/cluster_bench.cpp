@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Fast multi-threaded, slot-aware pipelined RESP2 Redis Cluster AdTech benchmark.
 #include "cluster_topology.hpp"
+#ifdef TOWER_CLIENT_TLS
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#endif
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -62,10 +66,84 @@ void write_all(int fd, const char* p, size_t n) {
     }
 }
 
+struct TlsConfig {
+    std::string ca, cert, key;
+    bool enabled() const noexcept { return !ca.empty(); }
+#ifdef TOWER_CLIENT_TLS
+    SSL_CTX* ctx = nullptr;
+    void init() {
+        if (!enabled())
+            return;
+        ctx = SSL_CTX_new(TLS_client_method());
+        if (!ctx || SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) != 1)
+            throw std::runtime_error("TLS_client_method setup failed");
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+        if (SSL_CTX_load_verify_locations(ctx, ca.c_str(), nullptr) != 1)
+            throw std::runtime_error("failed to load --tls-ca");
+        if (!cert.empty() && SSL_CTX_use_certificate_chain_file(ctx, cert.c_str()) != 1)
+            throw std::runtime_error("failed to load --tls-cert");
+        if (!key.empty() && SSL_CTX_use_PrivateKey_file(ctx, key.c_str(), SSL_FILETYPE_PEM) != 1)
+            throw std::runtime_error("failed to load --tls-key");
+    }
+    ~TlsConfig() {
+        if (ctx)
+            SSL_CTX_free(ctx);
+    }
+#endif
+};
+
 struct RespReader {
     int fd = -1;
+#ifdef TOWER_CLIENT_TLS
+    SSL* ssl = nullptr;
+#endif
     std::string buf;
     size_t pos = 0;
+
+    void open(const std::string& host, int port, const TlsConfig& tls) {
+        fd = connect_tcp(host, port);
+#ifdef TOWER_CLIENT_TLS
+        if (tls.enabled()) {
+            ssl = SSL_new(tls.ctx);
+            if (!ssl || SSL_set_fd(ssl, fd) != 1 || SSL_connect(ssl) != 1)
+                throw std::runtime_error("TLS 1.3 handshake failed to " + host + ":" +
+                                         std::to_string(port));
+        }
+#else
+        if (tls.enabled())
+            throw std::runtime_error("cluster_bench built without OpenSSL (TOWER_CLIENT_TLS)");
+#endif
+    }
+
+    void close_conn() {
+#ifdef TOWER_CLIENT_TLS
+        if (ssl) {
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+            ssl = nullptr;
+        }
+#endif
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+
+    void write_bytes(const char* p, size_t n) {
+#ifdef TOWER_CLIENT_TLS
+        if (ssl) {
+            while (n > 0) {
+                int w = SSL_write(ssl, p, static_cast<int>(n));
+                if (w <= 0)
+                    throw std::runtime_error("SSL_write() failed");
+                p += w;
+                n -= static_cast<size_t>(w);
+            }
+            return;
+        }
+#endif
+        write_all(fd, p, n);
+    }
 
     void fill() {
         if (pos > 0 && pos == buf.size()) {
@@ -76,7 +154,11 @@ struct RespReader {
             pos = 0;
         }
         char tmp[65536];
-        ssize_t r = ::recv(fd, tmp, sizeof(tmp), 0);
+        ssize_t r =
+#ifdef TOWER_CLIENT_TLS
+            ssl ? SSL_read(ssl, tmp, static_cast<int>(sizeof(tmp))) :
+#endif
+                ::recv(fd, tmp, sizeof(tmp), 0);
         if (r <= 0)
             throw std::runtime_error("recv() EOF/error");
         buf.append(tmp, static_cast<size_t>(r));
@@ -153,14 +235,14 @@ struct SlotMap {
     std::vector<NodeAddr> nodes;
     std::vector<uint16_t> slot_to_node; // 16384 entries
 
-    static SlotMap fetch(const std::string& seed_host, int seed_port) {
-        int fd = connect_tcp(seed_host, seed_port);
+    static SlotMap fetch(const std::string& seed_host, int seed_port, const TlsConfig& tls) {
+        RespReader rd;
+        rd.open(seed_host, seed_port, tls);
         auto cmd = encode_cmd({"CLUSTER", "SLOTS"});
-        write_all(fd, cmd.data(), cmd.size());
-        RespReader rd{fd, {}, 0};
+        rd.write_bytes(cmd.data(), cmd.size());
         std::string top = rd.read_line();
         if (top.empty() || top[0] != '*') {
-            ::close(fd);
+            rd.close_conn();
             throw std::runtime_error("unexpected CLUSTER SLOTS reply: " + top);
         }
         int64_t n_ranges = std::stoll(top.substr(1));
@@ -197,7 +279,7 @@ struct SlotMap {
             for (int s = start_slot; s <= end_slot && s < 16384; ++s)
                 sm.slot_to_node[static_cast<size_t>(s)] = it->second;
         }
-        ::close(fd);
+        rd.close_conn();
         return sm;
     }
 };
@@ -225,6 +307,7 @@ int main(int argc, char** argv) try {
     int client_id = 1;
     double duration_s = 20.0;
     bool split_conns = false;
+    TlsConfig tls;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -238,9 +321,15 @@ int main(int argc, char** argv) try {
         else if (a == "--client-id" && i + 1 < argc) client_id = std::stoi(argv[++i]);
         else if (a == "--duration" && i + 1 < argc) duration_s = std::stod(argv[++i]);
         else if (a == "--split-conns") split_conns = true;
+        else if (a == "--tls-ca" && i + 1 < argc) tls.ca = argv[++i];
+        else if (a == "--tls-cert" && i + 1 < argc) tls.cert = argv[++i];
+        else if (a == "--tls-key" && i + 1 < argc) tls.key = argv[++i];
     }
+#ifdef TOWER_CLIENT_TLS
+    tls.init();
+#endif
 
-    auto sm = SlotMap::fetch(seed_host, seed_port);
+    auto sm = SlotMap::fetch(seed_host, seed_port, tls);
     const size_t num_nodes = sm.nodes.size();
     const std::string prof_val(512, 'P');
     const std::string aud_val(256, 'A');
@@ -278,7 +367,7 @@ int main(int argc, char** argv) try {
         workers.emplace_back([&, t]() {
             std::vector<RespReader> conns(num_nodes);
             for (size_t n = 0; n < num_nodes; ++n)
-                conns[n].fd = connect_tcp(sm.nodes[n].host, sm.nodes[n].port);
+                conns[n].open(sm.nodes[n].host, sm.nodes[n].port, tls);
             auto& st = stats[static_cast<size_t>(t)];
             std::vector<std::string> send_bufs(num_nodes);
             std::vector<std::vector<OpKind>> pending_ops(num_nodes);
@@ -287,7 +376,7 @@ int main(int argc, char** argv) try {
                 if (pending_ops[n].empty())
                     return;
                 auto bt0 = steady_clock::now();
-                write_all(conns[n].fd, send_bufs[n].data(), send_bufs[n].size());
+                conns[n].write_bytes(send_bufs[n].data(), send_bufs[n].size());
                 for (OpKind op : pending_ops[n]) {
                     std::string err;
                     bool is_err = conns[n].skip_reply(&err);

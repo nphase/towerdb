@@ -1037,6 +1037,51 @@ void check_group0_dynamic_scaling_n_nodes() {
     require(restored.snapshot() == snap, "re-serialized dynamic N-node snapshot byte-identical");
 }
 
+void check_group0_split_and_ask_migration() {
+    Group0State g0(SlotScheme::crc16_16384, 500, 3000);
+    for (int id = 1; id <= 3; ++id) {
+        require(g0.apply({"G0.REGISTER", std::to_string(id), "10.0.0." + std::to_string(id),
+                          std::to_string(6380 + id), std::to_string(7380 + id), "4"},
+                         1000) == "+OK\r\n",
+                "register node");
+    }
+    require(g0.apply({"G0.INIT_PARTITIONS", "2", "3"}, 1100) == "+OK\r\n", "init 2 partitions");
+    const auto [lo0, hi0] = g0.slot_range_of_partition(0);
+    const auto [lo1, hi1] = g0.slot_range_of_partition(1);
+    require(lo0 == 0 && hi0 == 8191 && lo1 == 8192 && hi1 == 16383, "initial 2-partition split");
+
+    // Split partition 0 at slot 4095 -> part 0 = [0..4095], new part 2 = [4096..8191].
+    require(g0.apply({"G0.SPLIT_PARTITION", "0", "4095"}, 1200) == ":2\r\n",
+            "G0.SPLIT_PARTITION returns new_pid=2");
+    require(g0.partitions.size() == 3 && g0.partition_count == 3, "partition count now 3");
+    require(g0.slot_range_of_partition(0) == std::pair<uint16_t, uint16_t>{0, 4095},
+            "part 0 shrunk to [0..4095]");
+    require(g0.slot_range_of_partition(2) == std::pair<uint16_t, uint16_t>{4096, 8191},
+            "new part 2 owns [4096..8191]");
+    require(g0.partition_of_slot(0) == 0 && g0.partition_of_slot(4095) == 0 &&
+                g0.partition_of_slot(4096) == 2 && g0.partition_of_slot(8191) == 2 &&
+                g0.partition_of_slot(8192) == 1,
+            "partition_of_slot routes split ranges accurately");
+
+    // Mark slot 100 migrating to partition 1 -> ask_reply points to partition 1's primary.
+    require(g0.apply({"G0.SET_MIGRATING", "100", "1"}, 1300) == "+OK\r\n", "set migrating");
+    const auto ask = g0.ask_reply(100);
+    const auto& p1_node = g0.nodes.at(g0.partitions[1].primary_node);
+    require(ask == "-ASK 100 " + p1_node.host + ":" + std::to_string(p1_node.client_port) + "\r\n",
+            "ask_reply points to destination primary");
+
+    // Snapshot & restore preserves explicit split slot ranges and migrating_slots.
+    auto snap = g0.snapshot();
+    Group0State restored;
+    restored.restore(snap);
+    require(restored == g0, "snapshot round-trip preserves split partitions and migrating_slots");
+    require(restored.partition_of_slot(4096) == 2 && restored.ask_reply(100) == ask,
+            "restored state routes split slots and -ASK identically");
+
+    require(g0.apply({"G0.CLEAR_MIGRATING", "100"}, 1400) == "+OK\r\n", "clear migrating");
+    require(!g0.migrating_slots.contains(100), "migrating slot cleared");
+}
+
 } // namespace
 
 int main() {
@@ -1051,6 +1096,7 @@ int main() {
     check_group0_redis_cluster_protocol();
     check_group0_autonomous_failover();
     check_group0_dynamic_scaling_n_nodes();
+    check_group0_split_and_ask_migration();
     std::cout << "cluster_topology tests passed\n";
     return 0;
 }

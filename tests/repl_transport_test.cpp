@@ -390,12 +390,76 @@ void test_repl_transport_multithreaded_and_decoupled() {
     std::cout << "[PASS] ReplTransport multi-threaded IO + decoupled partition_id -> owner\n";
 }
 
+void test_repl_transport_paced_large_live_stream() {
+    const int p1 = pick_free_port();
+    const int p2 = pick_free_port();
+    ReplEndpoint ep1{1, "127.0.0.1", p1};
+    ReplEndpoint ep2{2, "127.0.0.1", p2};
+
+    ReplTransport n1(1, 1, ep1, {ep2}, 2);
+    ReplTransport n2(2, 1, ep2, {ep1}, 2);
+    n1.start();
+    n2.start();
+    assert(wait_until([&] {
+        return n1.connected_peers() == std::vector<int>{2} &&
+               n2.connected_peers() == std::vector<int>{1};
+    }));
+
+    // Transfer 96 chunks x 256 KiB = 24 MiB (> kMaxBuf = 16 MiB) using 8-chunk ACK pacing.
+    constexpr size_t kChunks = 96;
+    constexpr size_t kWindow = 8;
+    const std::string payload(256 * 1024, 'L');
+    assert(n1.send_live_begin(2, 0, 9, 5000));
+
+    size_t sent = 0, acked = 0, received = 0;
+    bool end_received = false;
+    auto pump_send = [&] {
+        while (sent < kChunks && sent < acked + kWindow) {
+            assert(n1.send_live_chunk(2, 0, 9, sent, payload));
+            ++sent;
+        }
+        if (sent == kChunks && acked == kChunks)
+            assert(n1.send_live_end(2, 0, 9, 5000));
+    };
+    pump_send();
+
+    assert(wait_until([&] {
+        std::vector<ReplInboundEvent> q2;
+        if (n2.queue(0).drain(q2, 64)) {
+            for (const auto& ev : q2) {
+                if (ev.type == ReplWireType::live_chunk) {
+                    assert(ev.after_lsn == received && ev.payload.size() == payload.size());
+                    ++received;
+                    assert(n2.send_live_ack(1, 0, 9, received));
+                } else if (ev.type == ReplWireType::live_end) {
+                    end_received = true;
+                }
+            }
+        }
+        std::vector<ReplInboundEvent> q1;
+        if (n1.queue(0).drain(q1, 64)) {
+            for (const auto& ev : q1) {
+                if (ev.type == ReplWireType::live_ack && ev.after_lsn > acked) {
+                    acked = static_cast<size_t>(ev.after_lsn);
+                    pump_send();
+                }
+            }
+        }
+        return end_received && received == kChunks;
+    }, std::chrono::milliseconds(15000)));
+
+    n2.stop();
+    n1.stop();
+    std::cout << "[PASS] ReplTransport ACK-paced 24 MiB TWRLIVE1 stream (>16 MiB kMaxBuf)\n";
+}
+
 } // namespace
 
 int main() {
     test_watermark_file();
     test_repl_transport_dynamic_and_live_stream();
     test_repl_transport_multithreaded_and_decoupled();
+    test_repl_transport_paced_large_live_stream();
     std::cout << "All repl_transport_test checks passed.\n";
     return 0;
 }

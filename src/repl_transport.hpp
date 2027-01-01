@@ -46,6 +46,7 @@ enum class ReplWireType : uint8_t {
     live_begin = 5,
     live_chunk = 6,
     live_end = 7,
+    live_ack = 8,
 };
 
 struct ReplEndpoint {
@@ -182,6 +183,16 @@ inline std::string encode_repl_live_end(uint32_t partition_id, uint64_t epoch,
     detail::append_u64(body, epoch);
     detail::append_u64(body, base_lsn);
     return encode_repl_wire(ReplWireType::live_end, body);
+}
+
+inline std::string encode_repl_live_ack(uint32_t partition_id, uint64_t epoch,
+                                        uint64_t next_chunk_seq) {
+    std::string body;
+    body.reserve(20);
+    detail::append_u32(body, partition_id);
+    detail::append_u64(body, epoch);
+    detail::append_u64(body, next_chunk_seq);
+    return encode_repl_wire(ReplWireType::live_ack, body);
 }
 
 // Per-owner lock-free-friendly inbox connecting the ReplTransport I/O thread
@@ -529,6 +540,25 @@ class ReplTransport {
             queues_[static_cast<size_t>(owner)]->push(std::move(ev));
             return;
         }
+        case ReplWireType::live_ack: {
+            if (body.size() != 20 || link.peer_id <= 0)
+                return;
+            const uint32_t pid = detail::take_u32(body);
+            const uint64_t ep = detail::take_u64(body);
+            const uint64_t next_seq = detail::take_u64(body);
+            const int32_t owner = owner_for_partition(pid);
+            if (owner < 0 || static_cast<size_t>(owner) >= shard_count_)
+                return;
+            frames_received.fetch_add(1, std::memory_order_relaxed);
+            ReplInboundEvent ev;
+            ev.from_node = link.peer_id;
+            ev.type = ReplWireType::live_ack;
+            ev.partition_id = pid;
+            ev.epoch = ep;
+            ev.after_lsn = next_seq;
+            queues_[static_cast<size_t>(owner)]->push(std::move(ev));
+            return;
+        }
         }
     }
 
@@ -537,7 +567,7 @@ class ReplTransport {
             View hdr(link.in.data(), 5);
             const uint8_t raw_type = detail::take_u8(hdr);
             const uint32_t len = detail::take_u32(hdr);
-            if (raw_type < 1 || raw_type > 7 || len > (64u << 20))
+            if (raw_type < 1 || raw_type > 8 || len > (64u << 20))
                 return false;
             if (link.in.size() < 5u + len)
                 break;
@@ -1161,6 +1191,15 @@ class ReplTransport {
         if (target_node <= 0 || target_node == self_id_ || partition_id >= kMaxPartitions)
             return false;
         enqueue_out(target_node, encode_repl_live_end(partition_id, epoch, base_lsn));
+        frames_sent.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
+    bool send_live_ack(int target_node, uint32_t partition_id, uint64_t epoch,
+                       uint64_t next_chunk_seq) {
+        if (target_node <= 0 || target_node == self_id_ || partition_id >= kMaxPartitions)
+            return false;
+        enqueue_out(target_node, encode_repl_live_ack(partition_id, epoch, next_chunk_seq));
         frames_sent.fetch_add(1, std::memory_order_relaxed);
         return true;
     }

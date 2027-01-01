@@ -164,6 +164,7 @@ struct File final : Device
     };
     bool ring_init = false;
     io_uring ring{};
+    size_t pending_sqes = 0;
     char* read_dma = nullptr;
     size_t read_slots_count = 0;
     std::vector<UringSlot> read_slots;
@@ -185,14 +186,26 @@ struct File final : Device
     void ensure_ring() {
         if (ring_init)
             return;
-        int rc = io_uring_queue_init(128, &ring, 0);
+        int rc = io_uring_queue_init(256, &ring, 0);
         if (rc < 0)
             throw std::system_error(-rc, std::generic_category(), "io_uring_queue_init");
         ring_init = true;
     }
+    void flush_sqes() {
+        if (!pending_sqes)
+            return;
+        int rc;
+        do {
+            rc = io_uring_submit(&ring);
+        } while (rc == -EINTR);
+        if (rc < 0)
+            throw std::system_error(-rc, std::generic_category(), "io_uring_submit");
+        pending_sqes = 0;
+    }
     void drain_cqes() {
         if (!ring_init)
             return;
+        flush_sqes();
         io_uring_cqe* cqe = nullptr;
         while (io_uring_peek_cqe(&ring, &cqe) == 0 && cqe) {
             const uint64_t tag = io_uring_cqe_get_data64(cqe);
@@ -210,22 +223,17 @@ struct File final : Device
     io_uring_sqe* acquire_sqe() {
         io_uring_sqe* sqe = io_uring_get_sqe(&ring);
         if (!sqe) {
-            int rc = io_uring_submit(&ring);
-            if (rc < 0)
-                throw std::system_error(-rc, std::generic_category(), "io_uring_submit");
+            flush_sqes();
             sqe = io_uring_get_sqe(&ring);
             if (!sqe)
                 throw std::runtime_error("io_uring SQ full");
         }
         return sqe;
     }
-    void submit_ring() {
-        int rc;
-        do {
-            rc = io_uring_submit(&ring);
-        } while (rc == -EINTR);
-        if (rc < 0)
-            throw std::system_error(-rc, std::generic_category(), "io_uring_submit");
+    void submit_ring(bool immediate = true) {
+        ++pending_sqes;
+        if (immediate || pending_sqes >= 8)
+            flush_sqes();
     }
     AsyncReader* async_reader(size_t n) override {
         if (!n || n > AsyncReader::limit + AsyncReader::copy_slots)
@@ -247,7 +255,7 @@ struct File final : Device
         io_uring_prep_read(sqe, fd, read_dma + slot * 3 * page,
                            static_cast<unsigned>(count * page), block * page);
         io_uring_sqe_set_data64(sqe, static_cast<uint64_t>(slot));
-        submit_ring();
+        submit_ring(false);
     }
     void submit_reclaim(size_t slot, uint64_t block, size_t count) override {
         if (slot >= read_slots_count || read_slots[slot].active || !count ||
@@ -259,7 +267,7 @@ struct File final : Device
         io_uring_prep_read(sqe, fd, read_dma + slot * 3 * page,
                            static_cast<unsigned>(count * page), block * page);
         io_uring_sqe_set_data64(sqe, static_cast<uint64_t>(slot));
-        submit_ring();
+        submit_ring(false);
     }
     void poll_reads() override { drain_cqes(); }
     std::optional<std::string_view> completed(size_t slot) override {

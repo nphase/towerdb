@@ -311,7 +311,7 @@ inline int pick_drain_target(const G0Topology& topo, const G0PartitionEntry& par
 
 inline void usage_error() {
     throw std::invalid_argument(
-        "usage: towerctl cluster <status|add-replica|remove-replica|rebalance|failover|drain> "
+        "usage: towerctl cluster <status|add-replica|remove-replica|rebalance|split|failover|drain> "
         "[--tls CA CERT KEY] [--password PASS] HOST PORT [args...]");
 }
 
@@ -425,6 +425,26 @@ inline int run_cli(int argc, char** argv) {
         require_ok("G0.REBALANCE", r);
         std::cout << "rebalance part=" << pid << " primary=" << new_primary << ':' << owner_core
                   << " epoch=" << format_resp_reply(r) << '\n';
+        return 0;
+    }
+
+    if (sub == "split") {
+        if (pos.size() != 3 && pos.size() != 4)
+            throw std::invalid_argument(
+                "usage: towerctl cluster split HOST PORT SRC_PID [SPLIT_SLOT]");
+        uint32_t src_pid = 0;
+        if (!detail::parse_num(pos[2], src_pid))
+            throw std::invalid_argument("invalid SRC_PID: " + pos[2]);
+        std::vector<std::string> cmd = {"G0.SPLIT_PARTITION", std::to_string(src_pid)};
+        if (pos.size() == 4) {
+            uint32_t split_slot = 0;
+            if (!detail::parse_num(pos[3], split_slot))
+                throw std::invalid_argument("invalid SPLIT_SLOT: " + pos[3]);
+            cmd.push_back(std::to_string(split_slot));
+        }
+        auto r = call_g0(ep, tls, password, cmd);
+        require_ok("G0.SPLIT_PARTITION", r);
+        std::cout << "split src_part=" << src_pid << " new_part=" << format_resp_reply(r) << '\n';
         return 0;
     }
 

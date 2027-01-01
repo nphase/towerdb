@@ -1889,7 +1889,7 @@ template <class Clock> class BasicReactor {
     void enable_turn_durable_batch(bool on) noexcept { batch_turn_durable_ = on; }
 
     bool can_pipeline_write(const ReplyTarget& target) const noexcept {
-        if (!batch_turn_durable_ || !repl_state_ || db.pending_keys || writer)
+        if (!batch_turn_durable_ || !repl_state_ || (db.pending_keys && !writer) || writing)
             return false;
         // Allow pipelining additional commands on the same connection only while
         // its earlier replies are still accumulating in the current turn batch
@@ -1980,7 +1980,13 @@ template <class Clock> class BasicReactor {
         }
         if (repl_state_->turn_durable_mutations.empty())
             return;
-        db.commit();
+        if (writing)
+            return;
+        const bool async_pub =
+            writer && db.begin_publication(*writer, AsyncCommit::Packing::separate, !pending);
+        if (!async_pub)
+            db.commit();
+        const bool local_durable = !async_pub;
         auto muts = std::move(repl_state_->turn_durable_mutations);
         repl_state_->turn_durable_mutations.clear();
         auto waiters = std::move(repl_state_->turn_durable_waiters);
@@ -1989,9 +1995,21 @@ template <class Clock> class BasicReactor {
                                   ? repl_state_->turn_durable_wall_ms
                                   : clock.wall_ms();
         auto [batch, encoded] = repl_state_->replica.record_staged_batch(
-            std::move(muts), repl::ReplTier::durable, wall, true);
-        repl_state_->quorum.record_primary(batch.epoch, batch.lsn, batch.tier, true);
-        if (repl_state_->quorum.is_committed(batch.epoch, batch.lsn, batch.tier)) {
+            std::move(muts), repl::ReplTier::durable, wall, local_durable);
+        repl_state_->quorum.record_primary(batch.epoch, batch.lsn, batch.tier, local_durable);
+        if (async_pub) {
+            writing.emplace(nullptr, std::string{});
+            writing->extents = db.staged.size();
+            writing->repl_tracked = true;
+            writing->repl_epoch = batch.epoch;
+            writing->repl_lsn = batch.lsn;
+            writing->repl_tier = batch.tier;
+            writing->repl_members = 0;
+            data_writes += db.staged.size();
+            for (const auto& extent : db.staged)
+                data_pages += extent.data.size() / page;
+        }
+        if (!async_pub && repl_state_->quorum.is_committed(batch.epoch, batch.lsn, batch.tier)) {
             for (auto& w : waiters) {
                 repl_state_->untrack_pending_keys(w.keys);
                 if (w.target) {
@@ -2586,7 +2604,7 @@ template <class Clock> class BasicReactor {
                     return;
                 }
             }
-            if (writer)
+            if (writer && !db.collecting && !db.dirty)
                 db.begin_command(async_data);
         }
         execute_ready(target, args, resp3, get, trace, {});
@@ -2711,8 +2729,8 @@ template <class Clock> class BasicReactor {
                 }
                 members = 0;
                 const bool need_sync_commit = (tier == repl::ReplTier::durable) || db.pending_keys;
-                if (batch_turn_durable_ && !db.pending_keys && !writer) {
-                    if (tier == repl::ReplTier::durable) {
+                if (batch_turn_durable_ && (!db.pending_keys || writer) && !writing) {
+                    if (tier == repl::ReplTier::durable || (writer && db.pending_keys)) {
                         std::vector<std::string> mut_keys;
                         mut_keys.reserve(repl_mutations.size());
                         for (const auto& m : repl_mutations) {

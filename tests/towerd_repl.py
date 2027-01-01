@@ -237,11 +237,13 @@ def test_three_node_networked(binary):
                 tag, err = conns[2].cmd("GET", "frequency_caps:k0")
                 assert tag == "-" and err.startswith("TRYAGAIN"), (tag, err)
 
-                # 2. Kill backup 3, write 5 more durable keys (primary + backup 2 form quorum!),
-                #    restart backup 3, and trigger TOWER.REPL.CATCHUP delta replay!
+                # 2. Kill backup 3, shrink ISR to {1, 2} (in --cluster-mode Group 0 does this
+                #    automatically via G0.SWEEP_DEAD), write 5 more durable keys, restart backup 3,
+                #    and trigger TOWER.REPL.CATCHUP delta replay!
                 conns[3].close()
                 stop_node(procs.pop(3))
                 time.sleep(0.15)
+                assert conns[1].cmd("TOWER.REPL.PROMOTE", "1", "1,2") == ("+", "OK")
                 for i in range(10, 15):
                     tag, res = conns[1].cmd("SET", f"frequency_caps:k{i}", f"dur-{i}")
                     assert tag == "+" and res == "OK", (i, tag, res)
