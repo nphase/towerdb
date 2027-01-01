@@ -11,6 +11,9 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef TOWER_IO_URING
+#include <liburing.h>
+#endif
 
 namespace tower {
 std::optional<PageViews> Device::cached_pages(uint64_t block, size_t count, bool scan) {
@@ -143,10 +146,228 @@ namespace {
 [[noreturn]] void fail(const char* operation) {
     throw std::system_error(errno, std::generic_category(), operation);
 }
-struct File final : Device {
+struct File final : Device
+#ifdef TOWER_IO_URING
+    , AsyncReader, AsyncCommit
+#endif
+{
     int fd = -1;
     alignas(page) char buffer[page * 3];
+#ifdef TOWER_IO_URING
+    static constexpr uint64_t kCommitTag = 0x10000ULL;
+    struct UringSlot {
+        size_t count = 0;
+        size_t bytes = 0;
+        bool active = false;
+        bool done = false;
+        int res = 0;
+    };
+    bool ring_init = false;
+    io_uring ring{};
+    char* read_dma = nullptr;
+    size_t read_slots_count = 0;
+    std::vector<UringSlot> read_slots;
+    char* commit_dma = nullptr;
+    size_t commit_pages = 0;
+    bool commit_active = false;
+    bool commit_done = false;
+    bool commit_is_flush = false;
+    size_t commit_expected = 0;
+    int commit_res = 0;
+
+    static char* alloc_aligned_pages(size_t pages) {
+        void* ptr = nullptr;
+        if (posix_memalign(&ptr, page, pages * page) != 0 || !ptr)
+            throw std::bad_alloc();
+        std::memset(ptr, 0, pages * page);
+        return static_cast<char*>(ptr);
+    }
+    void ensure_ring() {
+        if (ring_init)
+            return;
+        int rc = io_uring_queue_init(128, &ring, 0);
+        if (rc < 0)
+            throw std::system_error(-rc, std::generic_category(), "io_uring_queue_init");
+        ring_init = true;
+    }
+    void drain_cqes() {
+        if (!ring_init)
+            return;
+        io_uring_cqe* cqe = nullptr;
+        while (io_uring_peek_cqe(&ring, &cqe) == 0 && cqe) {
+            const uint64_t tag = io_uring_cqe_get_data64(cqe);
+            const int res = cqe->res;
+            io_uring_cqe_seen(&ring, cqe);
+            if (tag == kCommitTag) {
+                commit_done = true;
+                commit_res = res;
+            } else if (tag < read_slots.size()) {
+                read_slots[tag].done = true;
+                read_slots[tag].res = res;
+            }
+        }
+    }
+    io_uring_sqe* acquire_sqe() {
+        io_uring_sqe* sqe = io_uring_get_sqe(&ring);
+        if (!sqe) {
+            int rc = io_uring_submit(&ring);
+            if (rc < 0)
+                throw std::system_error(-rc, std::generic_category(), "io_uring_submit");
+            sqe = io_uring_get_sqe(&ring);
+            if (!sqe)
+                throw std::runtime_error("io_uring SQ full");
+        }
+        return sqe;
+    }
+    void submit_ring() {
+        int rc;
+        do {
+            rc = io_uring_submit(&ring);
+        } while (rc == -EINTR);
+        if (rc < 0)
+            throw std::system_error(-rc, std::generic_category(), "io_uring_submit");
+    }
+    AsyncReader* async_reader(size_t n) override {
+        if (!n || n > AsyncReader::limit + AsyncReader::copy_slots)
+            throw std::invalid_argument("invalid io_uring read depth");
+        if (read_dma)
+            throw std::logic_error("duplicate async reader");
+        ensure_ring();
+        read_dma = alloc_aligned_pages(n * 3);
+        read_slots_count = n;
+        read_slots.assign(n, UringSlot{});
+        return this;
+    }
+    void submit(size_t slot, uint64_t block, size_t count) override {
+        if (slot >= read_slots_count || read_slots[slot].active || !count || count > 3 ||
+            block >= blocks || count > blocks - block)
+            throw std::out_of_range("invalid io_uring read extent");
+        read_slots[slot] = UringSlot{count, count * page, true, false, 0};
+        io_uring_sqe* sqe = acquire_sqe();
+        io_uring_prep_read(sqe, fd, read_dma + slot * 3 * page,
+                           static_cast<unsigned>(count * page), block * page);
+        io_uring_sqe_set_data64(sqe, static_cast<uint64_t>(slot));
+        submit_ring();
+    }
+    void submit_reclaim(size_t slot, uint64_t block, size_t count) override {
+        if (slot >= read_slots_count || read_slots[slot].active || !count ||
+            count > AsyncCommit::max_reclaim_pages || block < 2 || block >= blocks ||
+            count > blocks - block || slot * 3 + count > read_slots_count * 3)
+            throw std::out_of_range("invalid io_uring reclaim read extent");
+        read_slots[slot] = UringSlot{count, count * page, true, false, 0};
+        io_uring_sqe* sqe = acquire_sqe();
+        io_uring_prep_read(sqe, fd, read_dma + slot * 3 * page,
+                           static_cast<unsigned>(count * page), block * page);
+        io_uring_sqe_set_data64(sqe, static_cast<uint64_t>(slot));
+        submit_ring();
+    }
+    void poll_reads() override { drain_cqes(); }
+    std::optional<std::string_view> completed(size_t slot) override {
+        if (slot >= read_slots_count || !read_slots[slot].active)
+            throw std::logic_error("inactive io_uring read slot");
+        if (!read_slots[slot].done)
+            return {};
+        if (read_slots[slot].res < 0)
+            throw std::system_error(-read_slots[slot].res, std::generic_category(), "io_uring read");
+        if (static_cast<size_t>(read_slots[slot].res) != read_slots[slot].bytes)
+            throw std::runtime_error("short io_uring read");
+        return std::string_view(read_dma + slot * 3 * page, read_slots[slot].bytes);
+    }
+    void release(size_t slot) noexcept override {
+        if (slot < read_slots_count && read_slots[slot].active) {
+            reads += read_slots[slot].count;
+            read_slots[slot] = {};
+        }
+    }
+    AsyncCommit* async_commit(bool coalesce = false) override {
+        if (commit_dma)
+            throw std::logic_error("duplicate async publisher");
+        ensure_ring();
+        commit_pages = coalesce ? AsyncCommit::max_reclaim_pages : 3;
+        commit_dma = alloc_aligned_pages(commit_pages);
+        return this;
+    }
+    void submit_write(uint64_t block, std::string_view data) override {
+        require_writable();
+        const size_t count = data.size() / page;
+        if (!count || count > commit_pages || data.size() % page || block >= blocks ||
+            count > blocks - block)
+            throw std::logic_error("invalid io_uring commit extent");
+        std::memcpy(commit_dma, data.data(), data.size());
+        commit_active = true;
+        commit_done = false;
+        commit_is_flush = false;
+        commit_expected = data.size();
+        commit_res = 0;
+        io_uring_sqe* sqe = acquire_sqe();
+        io_uring_prep_write(sqe, fd, commit_dma, static_cast<unsigned>(data.size()), block * page);
+        io_uring_sqe_set_data64(sqe, kCommitTag);
+        submit_ring();
+        writes += count;
+    }
+    void submit_run(std::span<const DataWrite> run) override {
+        require_writable();
+        if (!commit_dma || run.size() < 2 || run.size() > AsyncCommit::max_reclaim_pages ||
+            current_stage() != Stage::data)
+            throw std::logic_error("unexpected io_uring data run");
+        const uint64_t block = run.front().block;
+        size_t used = 0;
+        for (const auto& e : run) {
+            if (block < 2 || e.block != block + used / page ||
+                e.data.size() > commit_pages * page - used)
+                throw std::logic_error("invalid io_uring data run");
+            std::memcpy(commit_dma + used, e.data.data(), e.data.size());
+            used += e.data.size();
+        }
+        const size_t count = used / page;
+        if (block >= blocks || count > blocks - block)
+            throw std::out_of_range("io_uring data run out of range");
+        commit_active = true;
+        commit_done = false;
+        commit_is_flush = false;
+        commit_expected = used;
+        commit_res = 0;
+        io_uring_sqe* sqe = acquire_sqe();
+        io_uring_prep_write(sqe, fd, commit_dma, static_cast<unsigned>(used), block * page);
+        io_uring_sqe_set_data64(sqe, kCommitTag);
+        submit_ring();
+        writes += count;
+    }
+    void submit_flush() override {
+        require_writable();
+        commit_active = true;
+        commit_done = false;
+        commit_is_flush = true;
+        commit_expected = 0;
+        commit_res = 0;
+        io_uring_sqe* sqe = acquire_sqe();
+        io_uring_prep_fsync(sqe, fd, IORING_FSYNC_DATASYNC);
+        io_uring_sqe_set_data64(sqe, kCommitTag);
+        submit_ring();
+        ++barriers;
+    }
+    bool step_done() override {
+        if (!commit_done)
+            drain_cqes();
+        if (!commit_done)
+            return false;
+        commit_active = false;
+        commit_done = false;
+        if (commit_res < 0)
+            throw std::system_error(-commit_res, std::generic_category(),
+                                    commit_is_flush ? "io_uring fdatasync" : "io_uring write");
+        if (!commit_is_flush && static_cast<size_t>(commit_res) != commit_expected)
+            throw std::runtime_error("short io_uring write");
+        return true;
+    }
+#endif
     ~File() override {
+#ifdef TOWER_IO_URING
+        if (ring_init)
+            io_uring_queue_exit(&ring);
+        std::free(read_dma);
+        std::free(commit_dma);
+#endif
         if (fd >= 0)
             close(fd);
     }

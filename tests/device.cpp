@@ -74,9 +74,45 @@ static void attach_states() {
 }
 #endif
 
+#ifdef TOWER_IO_URING
+static void uring_file_io() {
+    namespace fs = std::filesystem;
+    const std::string path = "/tmp/tower-uring-test-" + std::to_string(::getpid()) + ".db";
+    fs::remove(path);
+    auto dev = open_file(path, 64, false, OpenMode::create, false);
+    auto* reader = dev->async_reader(4);
+    auto* writer = dev->async_commit(true);
+    CHECK(reader != nullptr && writer != nullptr);
+    std::string desc(page, 'D');
+    std::vector<DataWrite> extents;
+    extents.push_back(DataWrite{2, std::string(page, 'A')});
+    extents.push_back(DataWrite{3, std::string(page, 'B')});
+    writer->start(0, desc, extents, AsyncCommit::Packing::reclaim);
+    while (!writer->poll_commit()) {}
+    CHECK(dev->barriers >= 2);
+    reader->submit(0, 2, 2);
+    reader->submit(1, 0, 1);
+    std::string got_data, got_desc;
+    while (got_data.empty() || got_desc.empty()) {
+        reader->poll_reads();
+        if (got_data.empty())
+            reader->consume(0, [&](std::string_view v) { got_data.assign(v); });
+        if (got_desc.empty())
+            reader->consume(1, [&](std::string_view v) { got_desc.assign(v); });
+    }
+    CHECK(got_data == std::string(page, 'A') + std::string(page, 'B'));
+    CHECK(got_desc == desc);
+    dev.reset();
+    fs::remove(path);
+}
+#endif
+
 int main() {
 #ifdef __linux__
     attach_states();
+#endif
+#ifdef TOWER_IO_URING
+    uring_file_io();
 #endif
     constexpr auto capacity = 9 * scratch::pages;
     for (uint64_t i = 1; i <= 8; ++i) {

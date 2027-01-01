@@ -177,11 +177,25 @@ struct Server {
     // target addresses through DMA, deferred work and durable publication.
     std::vector<SharedReplySlot> slot_deliveries;
     size_t commands = 0, rejected = 0;
+    uint32_t active_partition_id() const noexcept {
+        if (reactor && reactor->repl_enabled()) {
+            if (const auto* rep = reactor->repl_replica())
+                return rep->partition_id();
+        }
+        return static_cast<uint32_t>(owner);
+    }
     size_t shard(View key) const {
         if (cluster_coord) {
             auto snap = cluster_coord->snapshot();
-            if (snap && !snap->partitions.empty())
-                return snap->partition_of_key(key) % cfg.shards;
+            if (snap && !snap->partitions.empty()) {
+                const uint32_t pid = snap->partition_of_key(key);
+                if (repl_transport) {
+                    const int32_t own = repl_transport->owner_for_partition(pid);
+                    if (own >= 0 && static_cast<size_t>(own) < cfg.shards)
+                        return static_cast<size_t>(own);
+                }
+                return pid % cfg.shards;
+            }
         }
         return owner_for(key, cfg.shards);
     }
@@ -226,7 +240,7 @@ struct Server {
                 const int peer_id = static_cast<int>(number(a[1], 0x7fffffff));
                 const uint64_t after_lsn = a[2] == "0" ? 0 : number(a[2], std::numeric_limits<uint64_t>::max());
                 const auto* rep = reactor->repl_replica();
-                repl_transport->send_catchup_req(peer_id, static_cast<uint32_t>(owner),
+                repl_transport->send_catchup_req(peer_id, active_partition_id(),
                                                  rep ? rep->current_epoch() : cfg.repl_epoch,
                                                  after_lsn);
                 return "+OK\r\n";
@@ -243,7 +257,7 @@ struct Server {
                 };
                 kv("node_id", static_cast<uint64_t>(cfg.repl_node_id));
                 kv("owner", owner);
-                kv("partition_id", owner);
+                kv("partition_id", active_partition_id());
                 kv("shards", cfg.shards);
                 s += std::string("role:") +
                      (rs.role == repl::ReplicaRole::primary ? "primary" : "backup") + "\r\n";
@@ -339,7 +353,7 @@ struct Server {
         if (!force && ep == persisted_wm_epoch && last_wm_save_ms != 0 &&
             now < last_wm_save_ms + 250)
             return;
-        if (watermark_file->save(static_cast<uint32_t>(owner), ep, lsn)) {
+        if (watermark_file->save(active_partition_id(), ep, lsn)) {
             persisted_wm_epoch = ep;
             persisted_wm_lsn = lsn;
             last_wm_save_ms = now;
@@ -353,12 +367,52 @@ struct Server {
             return;
         last_reconcile_ms = now;
         auto snap = cluster_coord->snapshot();
-        if (!snap || owner >= snap->partitions.size())
+        if (!snap || snap->partitions.empty())
             return;
-        const auto& p = snap->partitions[owner];
         auto* rep = reactor->repl_replica();
         if (!rep)
             return;
+        uint32_t pid = static_cast<uint32_t>(owner);
+        if (repl_transport && snap->partitions.size() > cfg.shards) {
+            // Decoupled mode: bind only partitions assigned to this node onto free local shards.
+            const int32_t cur_pid = repl_transport->partition_for_owner(owner);
+            if (cur_pid >= 0 && static_cast<size_t>(cur_pid) < snap->partitions.size()) {
+                const auto& cur_p = snap->partitions[static_cast<size_t>(cur_pid)];
+                const bool still_member =
+                    std::find(cur_p.replicas.begin(), cur_p.replicas.end(), cfg.repl_node_id) !=
+                    cur_p.replicas.end();
+                if (!still_member) {
+                    if (rep->role() == repl::ReplicaRole::primary)
+                        reactor->step_down_repl(cur_p.epoch);
+                    repl_transport->release_partition_owner(static_cast<uint32_t>(cur_pid), owner);
+                }
+            }
+            for (size_t pi = 0; pi < snap->partitions.size(); ++pi) {
+                const auto& part = snap->partitions[pi];
+                if (std::find(part.replicas.begin(), part.replicas.end(), cfg.repl_node_id) !=
+                    part.replicas.end()) {
+                    (void)repl_transport->ensure_partition_owner(static_cast<uint32_t>(pi));
+                }
+            }
+            const int32_t my_pid = repl_transport->partition_for_owner(owner);
+            if (my_pid < 0 || static_cast<size_t>(my_pid) >= snap->partitions.size()) {
+                if (rep->role() == repl::ReplicaRole::primary)
+                    reactor->step_down_repl(rep->current_epoch());
+                return;
+            }
+            pid = static_cast<uint32_t>(my_pid);
+            if (rep->partition_id() != pid) {
+                rep->set_partition_id(pid);
+                last_g0_lease_until = 0;
+                last_reconciled_isr.clear();
+                repl_catchup_needed = true;
+                repl_force_live_catchup = true;
+                last_catchup_req_ms = 0;
+            }
+        } else if (owner >= snap->partitions.size()) {
+            return;
+        }
+        const auto& p = snap->partitions[pid];
         // Ignore stale Group 0 snapshots if a higher-epoch peer batch already
         // fenced/stepped down this replica (e.g. during an asymmetric partition).
         if (p.epoch < rep->current_epoch())
@@ -403,7 +457,7 @@ struct Server {
                 if (last_catchup_req_ms == 0 || now >= last_catchup_req_ms + 200) {
                     last_catchup_req_ms = now;
                     const uint64_t after_lsn = repl_force_live_catchup ? 0 : rep->last_lsn();
-                    repl_transport->send_catchup_req(p.primary_node, static_cast<uint32_t>(owner),
+                    repl_transport->send_catchup_req(p.primary_node, pid,
                                                      rep->current_epoch(), after_lsn);
                 }
             }
@@ -473,9 +527,10 @@ struct Server {
                                ack->lsn == rep->last_lsn()) {
                         repl_catchup_needed = false;
                         if (cluster_coord) {
+                            const uint32_t my_pid = active_partition_id();
                             auto snap = cluster_coord->snapshot();
-                            if (snap && owner < snap->partitions.size()) {
-                                const auto& p = snap->partitions[owner];
+                            if (snap && my_pid < snap->partitions.size()) {
+                                const auto& p = snap->partitions[my_pid];
                                 const bool in_rep =
                                     std::find(p.replicas.begin(), p.replicas.end(),
                                               cfg.repl_node_id) != p.replicas.end();
@@ -483,7 +538,7 @@ struct Server {
                                     std::find(p.isr.begin(), p.isr.end(), cfg.repl_node_id) !=
                                     p.isr.end();
                                 if (in_rep && !in_isr)
-                                    cluster_coord->request_join_isr(static_cast<uint32_t>(owner));
+                                    cluster_coord->request_join_isr(my_pid);
                             }
                         }
                     }
@@ -506,7 +561,7 @@ struct Server {
                         repl_transport->send_ack(
                             ev.from_node,
                             repl::Ack{cfg.repl_node_id, rep->current_epoch(), rep->last_lsn(), true,
-                                      static_cast<uint32_t>(owner)});
+                                      active_partition_id()});
                     } else {
                         for (const auto& frame : slice.frames)
                             repl_transport->send_batch_to(ev.from_node, frame);
@@ -566,7 +621,7 @@ struct Server {
                             if (ev.from_node > 0)
                                 repl_transport->send_ack(ev.from_node, *res.ack);
                             if (cluster_coord)
-                                cluster_coord->request_join_isr(static_cast<uint32_t>(owner));
+                                cluster_coord->request_join_isr(active_partition_id());
                         }
                     }
                 }
@@ -582,16 +637,17 @@ struct Server {
         }
         if (applied_batch && cluster_coord) {
             repl_catchup_needed = false;
+            const uint32_t my_pid = active_partition_id();
             auto snap = cluster_coord->snapshot();
-            if (snap && owner < snap->partitions.size()) {
-                const auto& p = snap->partitions[owner];
+            if (snap && my_pid < snap->partitions.size()) {
+                const auto& p = snap->partitions[my_pid];
                 const bool in_rep =
                     std::find(p.replicas.begin(), p.replicas.end(), cfg.repl_node_id) !=
                     p.replicas.end();
                 const bool in_isr =
                     std::find(p.isr.begin(), p.isr.end(), cfg.repl_node_id) != p.isr.end();
                 if (in_rep && !in_isr)
-                    cluster_coord->request_join_isr(static_cast<uint32_t>(owner));
+                    cluster_coord->request_join_isr(my_pid);
             }
         }
     }
@@ -730,7 +786,7 @@ struct Server {
             uint64_t ep = 1;
             if (reactor && reactor->repl_enabled() && reactor->repl_replica())
                 ep = std::max<uint64_t>(1, reactor->repl_replica()->current_epoch());
-            auto frames = export_engine_backup_frames(*engine, static_cast<uint32_t>(owner), ep, now_ms());
+            auto frames = export_engine_backup_frames(*engine, active_partition_id(), ep, now_ms());
             return as_resp ? encode_backup_resp_array(frames) : pack_backup_frames_internal(frames);
         } catch (const std::exception& e) {
             return std::string("-ERR ") + e.what() + "\r\n";
@@ -1372,7 +1428,13 @@ struct Server {
             }
             const uint32_t pid = snap->partition_of_slot(slot);
             const auto& part = snap->partitions[pid];
-            id = pid % cfg.shards;
+            if (repl_transport && snap->partitions.size() > cfg.shards) {
+                const int32_t own = repl_transport->owner_for_partition(pid);
+                id = (own >= 0 && static_cast<size_t>(own) < cfg.shards) ? static_cast<size_t>(own)
+                                                                          : cfg.shards;
+            } else {
+                id = pid % cfg.shards;
+            }
             if (part.primary_node != cfg.repl_node_id) {
                 const bool is_ro_read = (op == "GET" || op == "MGET" || op == "GETMETA" ||
                                          op == "EXISTS" || op == "TTL" || op == "PTTL");
@@ -1389,6 +1451,10 @@ struct Server {
                         out += "-TRYAGAIN Partition temporarily unavailable\r\n";
                     return;
                 }
+            }
+            if (id >= cfg.shards) {
+                out += "-TRYAGAIN Partition initializing on node\r\n";
+                return;
             }
         } else if (auto stride = multi_key_stride(op)) {
             for (size_t i = 1; i < a.size(); i += stride)
@@ -1913,8 +1979,12 @@ struct Server {
         }
         if (cfg.reactor && cfg.repl_node_id > 0 && !cfg.repl_listen.empty()) {
             auto listen_ep = repl::parse_repl_endpoint(cfg.repl_listen, false);
+            const size_t repl_io = cfg.repl_io_threads
+                                       ? cfg.repl_io_threads
+                                       : (cfg.shards >= 4 ? 2 : 1);
+            const bool auto_bind = !(cfg.cluster_mode && cfg.g0_partitions > cfg.shards);
             repl_transport = std::make_shared<repl::ReplTransport>(
-                cfg.repl_node_id, cfg.shards, listen_ep, cfg.repl_peers);
+                cfg.repl_node_id, cfg.shards, listen_ep, cfg.repl_peers, repl_io, auto_bind);
             if (cfg.cluster_mode) {
                 cluster::ClusterCoordConfig cc;
                 cc.node_id = cfg.repl_node_id;
@@ -2172,6 +2242,11 @@ struct Server {
                         const uint64_t restored_ep =
                             std::max(watermark_file->epoch(), rep->current_epoch());
                         const uint64_t restored_lsn = watermark_file->lsn();
+                        if (cfg.cluster_mode && cfg.g0_partitions > cfg.shards && repl_transport) {
+                            const uint32_t wm_pid = watermark_file->partition_id();
+                            if (repl_transport->bind_partition_exact(wm_pid, owner))
+                                rep->set_partition_id(wm_pid);
+                        }
                         rep->install_imported_state(restored_ep, restored_lsn);
                         persisted_wm_epoch = restored_ep;
                         persisted_wm_lsn = restored_lsn;
@@ -2387,10 +2462,13 @@ struct Server {
                 if (auto snap = cluster_coord->snapshot(); snap && !snap->partitions.empty()) {
                     bool any_local_primary = false;
                     bool self_is_primary = false;
-                    for (size_t i = 0; i < snap->partitions.size() && i < cfg.shards; ++i) {
+                    const int32_t my_pid =
+                        repl_transport ? repl_transport->partition_for_owner(owner)
+                                       : static_cast<int32_t>(owner);
+                    for (size_t i = 0; i < snap->partitions.size(); ++i) {
                         if (snap->partitions[i].primary_node == cfg.repl_node_id) {
                             any_local_primary = true;
-                            if (i == owner)
+                            if (my_pid >= 0 && static_cast<size_t>(my_pid) == i)
                                 self_is_primary = true;
                         }
                     }

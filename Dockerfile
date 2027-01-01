@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl-dev \
     libuv1-dev \
     libraft-dev \
+    liburing-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -20,7 +21,6 @@ COPY . /src
 RUN cmake -S . -B build \
     -DCMAKE_BUILD_TYPE=Release \
     -DTOWER_RAFT=ON \
-    -DTOWER_LEGACY_PROTOTYPES=OFF \
     && cmake --build build --target towerd towerctl -j"$(nproc)" \
     && strip build/towerd build/towerctl
 
@@ -31,6 +31,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl3 \
     libuv1 \
+    liburing2 \
     python3 \
     ca-certificates \
     && (apt-get install -y --no-install-recommends libraft2 \

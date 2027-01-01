@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -227,8 +228,14 @@ struct ReplOwnerQueue {
 
 // Background non-blocking TCP (or optional TLS 1.3 mTLS) replication transport.
 // Keeps the BasicReactor hot path free of socket syscalls/locks: reactors enqueue
-// framed bytes into an outbox and drain their dedicated ReplOwnerQueue on wakeup.
+// framed bytes into per-worker outboxes and drain their dedicated ReplOwnerQueue on wakeup.
+// Supports multiple parallel I/O threads (for parallel TLS 1.3 AES-GCM crypto) and
+// decoupled partition_id -> local_owner routing for declustered multi-node topologies.
 class ReplTransport {
+  public:
+    static constexpr size_t kMaxPartitions = 4096;
+
+  private:
     static constexpr size_t kMaxBuf = 16u << 20;
     static constexpr int kSendFlags =
 #ifdef MSG_NOSIGNAL
@@ -265,24 +272,52 @@ class ReplTransport {
         }
     };
 
+    struct IoWorker {
+        size_t index = 0;
+        int wakeup[2]{-1, -1};
+        std::atomic<bool> wake_pending{false};
+        std::mutex out_mu;
+        std::deque<OutboundMsg> outbox;
+        std::atomic<bool> out_has_work{false};
+        std::mutex accept_mu;
+        std::deque<int> accepted_fds;
+        std::atomic<bool> has_accepted{false};
+        std::atomic<bool> peers_dirty{false};
+        std::set<int> reconnect_peers;
+        std::set<int> removed_peers;
+        std::vector<int> connected_peers;
+        std::jthread thread;
+
+        void wake() {
+            if (wake_pending.exchange(true, std::memory_order_acq_rel))
+                return;
+            char b = 1;
+            while (write(wakeup[1], &b, 1) < 0 && errno == EINTR) {}
+        }
+
+        ~IoWorker() {
+            if (wakeup[0] >= 0)
+                close(wakeup[0]);
+            if (wakeup[1] >= 0)
+                close(wakeup[1]);
+        }
+    };
+
     int self_id_;
     size_t shard_count_;
+    size_t io_thread_count_;
     ReplEndpoint listen_ep_;
     mutable std::mutex peers_mu_;
     std::vector<ReplEndpoint> peers_;
-    std::set<int> reconnect_peers_;
-    std::set<int> removed_peers_;
-    std::atomic<bool> peers_dirty_{false};
     mutable std::mutex conn_mu_;
-    std::vector<int> connected_peers_;
     std::vector<std::shared_ptr<ReplOwnerQueue>> queues_;
+    std::vector<std::unique_ptr<IoWorker>> io_workers_;
     int listen_fd_ = -1;
-    int wakeup_[2]{-1, -1};
-    std::atomic<bool> wake_pending_{false};
+    std::atomic<size_t> next_accept_worker_{0};
 
-    std::mutex out_mu_;
-    std::deque<OutboundMsg> outbox_;
-    std::atomic<bool> out_has_work_{false};
+    mutable std::mutex part_map_mu_;
+    std::array<std::atomic<int32_t>, kMaxPartitions> part_to_owner_{};
+    std::vector<std::atomic<int32_t>> owner_to_part_;
 
 #ifdef TOWER_SERVER_TLS
     std::shared_ptr<SSL_CTX> server_ctx_;
@@ -290,7 +325,32 @@ class ReplTransport {
     bool use_tls_ = false;
 #endif
 
-    std::jthread worker_;
+    size_t worker_for_peer(int node_id) const noexcept {
+        return static_cast<size_t>(node_id > 0 ? node_id : 0) % io_workers_.size();
+    }
+
+    void enqueue_out(int target_node, std::string wire) {
+        if (target_node == 0) {
+            for (size_t i = 0; i < io_workers_.size(); ++i) {
+                auto& w = *io_workers_[i];
+                {
+                    std::lock_guard lock(w.out_mu);
+                    w.outbox.push_back(OutboundMsg{
+                        0, (i + 1 == io_workers_.size()) ? std::move(wire) : wire});
+                    w.out_has_work.store(true, std::memory_order_release);
+                }
+                w.wake();
+            }
+            return;
+        }
+        auto& w = *io_workers_[worker_for_peer(target_node)];
+        {
+            std::lock_guard lock(w.out_mu);
+            w.outbox.push_back(OutboundMsg{target_node, std::move(wire)});
+            w.out_has_work.store(true, std::memory_order_release);
+        }
+        w.wake();
+    }
 
     static void set_nb_nodelay(int fd) {
         if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
@@ -322,11 +382,9 @@ class ReplTransport {
         return fd;
     }
 
-    void wake_io() {
-        if (wake_pending_.exchange(true, std::memory_order_acq_rel))
-            return;
-        char b = 1;
-        while (write(wakeup_[1], &b, 1) < 0 && errno == EINTR) {}
+    void wake_all_io() {
+        for (auto& w : io_workers_)
+            w->wake();
     }
 
 #ifdef TOWER_SERVER_TLS
@@ -361,7 +419,10 @@ class ReplTransport {
         }
         case ReplWireType::batch: {
             auto decoded = ReplBatch::try_decode(body);
-            if (!decoded || decoded->partition_id >= shard_count_)
+            if (!decoded)
+                return;
+            const int32_t owner = owner_for_partition(decoded->partition_id);
+            if (owner < 0 || static_cast<size_t>(owner) >= shard_count_)
                 return;
             frames_received.fetch_add(1, std::memory_order_relaxed);
             ReplInboundEvent ev;
@@ -371,12 +432,15 @@ class ReplTransport {
             ev.epoch = decoded->epoch;
             ev.after_lsn = decoded->lsn;
             ev.payload.assign(body.data(), body.size());
-            queues_[decoded->partition_id]->push(std::move(ev));
+            queues_[static_cast<size_t>(owner)]->push(std::move(ev));
             return;
         }
         case ReplWireType::ack: {
             auto decoded = Ack::try_decode(body);
-            if (!decoded || decoded->partition_id >= shard_count_)
+            if (!decoded)
+                return;
+            const int32_t owner = owner_for_partition(decoded->partition_id);
+            if (owner < 0 || static_cast<size_t>(owner) >= shard_count_)
                 return;
             frames_received.fetch_add(1, std::memory_order_relaxed);
             ReplInboundEvent ev;
@@ -386,7 +450,7 @@ class ReplTransport {
             ev.epoch = decoded->epoch;
             ev.after_lsn = decoded->lsn;
             ev.payload.assign(body.data(), body.size());
-            queues_[decoded->partition_id]->push(std::move(ev));
+            queues_[static_cast<size_t>(owner)]->push(std::move(ev));
             return;
         }
         case ReplWireType::catchup_req: {
@@ -395,7 +459,8 @@ class ReplTransport {
             const uint32_t pid = detail::take_u32(body);
             const uint64_t ep = detail::take_u64(body);
             const uint64_t after = detail::take_u64(body);
-            if (pid >= shard_count_)
+            const int32_t owner = owner_for_partition(pid);
+            if (owner < 0 || static_cast<size_t>(owner) >= shard_count_)
                 return;
             ReplInboundEvent ev;
             ev.from_node = link.peer_id;
@@ -403,7 +468,7 @@ class ReplTransport {
             ev.partition_id = pid;
             ev.epoch = ep;
             ev.after_lsn = after;
-            queues_[pid]->push(std::move(ev));
+            queues_[static_cast<size_t>(owner)]->push(std::move(ev));
             return;
         }
         case ReplWireType::live_begin: {
@@ -412,7 +477,8 @@ class ReplTransport {
             const uint32_t pid = detail::take_u32(body);
             const uint64_t ep = detail::take_u64(body);
             const uint64_t base_lsn = detail::take_u64(body);
-            if (pid >= shard_count_)
+            const int32_t owner = owner_for_partition(pid);
+            if (owner < 0 || static_cast<size_t>(owner) >= shard_count_)
                 return;
             frames_received.fetch_add(1, std::memory_order_relaxed);
             ReplInboundEvent ev;
@@ -421,7 +487,7 @@ class ReplTransport {
             ev.partition_id = pid;
             ev.epoch = ep;
             ev.after_lsn = base_lsn;
-            queues_[pid]->push(std::move(ev));
+            queues_[static_cast<size_t>(owner)]->push(std::move(ev));
             return;
         }
         case ReplWireType::live_chunk: {
@@ -430,7 +496,8 @@ class ReplTransport {
             const uint32_t pid = detail::take_u32(body);
             const uint64_t ep = detail::take_u64(body);
             const uint64_t chunk_seq = detail::take_u64(body);
-            if (pid >= shard_count_)
+            const int32_t owner = owner_for_partition(pid);
+            if (owner < 0 || static_cast<size_t>(owner) >= shard_count_)
                 return;
             frames_received.fetch_add(1, std::memory_order_relaxed);
             ReplInboundEvent ev;
@@ -440,7 +507,7 @@ class ReplTransport {
             ev.epoch = ep;
             ev.after_lsn = chunk_seq;
             ev.payload.assign(body.data(), body.size());
-            queues_[pid]->push(std::move(ev));
+            queues_[static_cast<size_t>(owner)]->push(std::move(ev));
             return;
         }
         case ReplWireType::live_end: {
@@ -449,7 +516,8 @@ class ReplTransport {
             const uint32_t pid = detail::take_u32(body);
             const uint64_t ep = detail::take_u64(body);
             const uint64_t base_lsn = detail::take_u64(body);
-            if (pid >= shard_count_)
+            const int32_t owner = owner_for_partition(pid);
+            if (owner < 0 || static_cast<size_t>(owner) >= shard_count_)
                 return;
             frames_received.fetch_add(1, std::memory_order_relaxed);
             ReplInboundEvent ev;
@@ -458,7 +526,7 @@ class ReplTransport {
             ev.partition_id = pid;
             ev.epoch = ep;
             ev.after_lsn = base_lsn;
-            queues_[pid]->push(std::move(ev));
+            queues_[static_cast<size_t>(owner)]->push(std::move(ev));
             return;
         }
         }
@@ -657,7 +725,29 @@ class ReplTransport {
         return nullptr;
     }
 
-    void sync_connected_peers(const std::map<int, std::unique_ptr<Link>>& outbound,
+    std::unique_ptr<Link> make_inbound_link(int fd) {
+        auto link = std::make_unique<Link>();
+        link->fd = fd;
+        link->outbound = false;
+#ifdef TOWER_SERVER_TLS
+        if (use_tls_) {
+            link->ssl.reset(SSL_new(server_ctx_.get()));
+            if (!link->ssl || SSL_set_fd(link->ssl.get(), fd) != 1)
+                return nullptr;
+            SSL_set_accept_state(link->ssl.get());
+            link->tls_handshake = true;
+            link->tls_wait = POLLIN;
+        } else
+#endif
+        {
+            link->ready = true;
+            link->out += encode_repl_hello(self_id_);
+        }
+        return link;
+    }
+
+    void sync_connected_peers(IoWorker& worker,
+                              const std::map<int, std::unique_ptr<Link>>& outbound,
                               std::vector<int>& cached) {
         std::vector<int> cur;
         cur.reserve(outbound.size());
@@ -668,11 +758,13 @@ class ReplTransport {
         if (cur != cached) {
             cached = cur;
             std::lock_guard lock(conn_mu_);
-            connected_peers_ = cur;
+            worker.connected_peers = cur;
         }
     }
 
-    void run(std::stop_token token) {
+    void run_worker(size_t worker_idx, std::stop_token token) {
+        auto& worker = *io_workers_[worker_idx];
+        const bool owns_listener = (worker_idx == 0);
         std::map<int, std::unique_ptr<Link>> outbound;
         std::vector<std::unique_ptr<Link>> inbound;
         std::vector<ReplEndpoint> local_peers;
@@ -685,15 +777,15 @@ class ReplTransport {
 
         while (!token.stop_requested()) {
             bool force_connect = false;
-            if (peers_dirty_.load(std::memory_order_acquire)) {
+            if (worker.peers_dirty.load(std::memory_order_acquire)) {
                 std::set<int> to_reconnect;
                 std::set<int> to_remove;
                 {
                     std::lock_guard lock(peers_mu_);
                     local_peers = peers_;
-                    to_reconnect.swap(reconnect_peers_);
-                    to_remove.swap(removed_peers_);
-                    peers_dirty_.store(false, std::memory_order_release);
+                    to_reconnect.swap(worker.reconnect_peers);
+                    to_remove.swap(worker.removed_peers);
+                    worker.peers_dirty.store(false, std::memory_order_release);
                 }
                 for (int pid : to_remove) {
                     outbound.erase(pid);
@@ -706,11 +798,26 @@ class ReplTransport {
                 force_connect = true;
             }
 
+            if (worker.has_accepted.load(std::memory_order_acquire)) {
+                std::deque<int> fds;
+                {
+                    std::lock_guard lock(worker.accept_mu);
+                    fds.swap(worker.accepted_fds);
+                    worker.has_accepted.store(false, std::memory_order_release);
+                }
+                for (int fd : fds) {
+                    if (auto link = make_inbound_link(fd))
+                        inbound.push_back(std::move(link));
+                }
+            }
+
             const auto now = std::chrono::steady_clock::now();
             if (force_connect || now - last_connect >= std::chrono::milliseconds(100)) {
                 last_connect = now;
                 for (const auto& ep : local_peers) {
                     if (ep.node_id == self_id_)
+                        continue;
+                    if (worker_for_peer(ep.node_id) != worker_idx)
                         continue;
                     if (!outbound.contains(ep.node_id)) {
                         if (auto link = start_connect(ep))
@@ -718,14 +825,14 @@ class ReplTransport {
                     }
                 }
             }
-            sync_connected_peers(outbound, cached_connected);
+            sync_connected_peers(worker, outbound, cached_connected);
 
-            if (out_has_work_.load(std::memory_order_acquire)) {
+            if (worker.out_has_work.load(std::memory_order_acquire)) {
                 std::deque<OutboundMsg> batch;
                 {
-                    std::lock_guard lock(out_mu_);
-                    batch.swap(outbox_);
-                    out_has_work_.store(false, std::memory_order_release);
+                    std::lock_guard lock(worker.out_mu);
+                    batch.swap(worker.outbox);
+                    worker.out_has_work.store(false, std::memory_order_release);
                 }
                 for (auto& msg : batch) {
                     if (msg.target_node == 0) {
@@ -742,8 +849,10 @@ class ReplTransport {
             }
 
             std::vector<pollfd> pfds;
-            pfds.push_back({listen_fd_, POLLIN, 0});
-            pfds.push_back({wakeup_[0], POLLIN, 0});
+            if (owns_listener)
+                pfds.push_back({listen_fd_, POLLIN, 0});
+            const size_t wake_pfd_idx = pfds.size();
+            pfds.push_back({worker.wakeup[0], POLLIN, 0});
             bool any_buffered = false;
             std::vector<int> out_ids;
             out_ids.reserve(outbound.size());
@@ -799,12 +908,12 @@ class ReplTransport {
 
             poll(pfds.data(), pfds.size(), any_buffered ? 0 : 2);
 
-            if (pfds[1].revents & POLLIN) {
+            if (pfds[wake_pfd_idx].revents & POLLIN) {
                 char buf[256];
-                while (read(wakeup_[0], buf, sizeof(buf)) > 0) {}
-                wake_pending_.store(false, std::memory_order_release);
+                while (read(worker.wakeup[0], buf, sizeof(buf)) > 0) {}
+                worker.wake_pending.store(false, std::memory_order_release);
             }
-            if (pfds[0].revents & POLLIN) {
+            if (owns_listener && (pfds[0].revents & POLLIN)) {
                 for (;;) {
                     int fd = accept(listen_fd_, nullptr, nullptr);
                     if (fd < 0)
@@ -815,28 +924,25 @@ class ReplTransport {
                         close(fd);
                         continue;
                     }
-                    auto link = std::make_unique<Link>();
-                    link->fd = fd;
-                    link->outbound = false;
-#ifdef TOWER_SERVER_TLS
-                    if (use_tls_) {
-                        link->ssl.reset(SSL_new(server_ctx_.get()));
-                        if (!link->ssl || SSL_set_fd(link->ssl.get(), fd) != 1)
-                            continue;
-                        SSL_set_accept_state(link->ssl.get());
-                        link->tls_handshake = true;
-                        link->tls_wait = POLLIN;
-                    } else
-#endif
-                    {
-                        link->ready = true;
-                        link->out += encode_repl_hello(self_id_);
+                    const size_t target_w =
+                        next_accept_worker_.fetch_add(1, std::memory_order_relaxed) %
+                        io_workers_.size();
+                    if (target_w == 0) {
+                        if (auto link = make_inbound_link(fd))
+                            inbound.push_back(std::move(link));
+                    } else {
+                        auto& dst = *io_workers_[target_w];
+                        {
+                            std::lock_guard lock(dst.accept_mu);
+                            dst.accepted_fds.push_back(fd);
+                            dst.has_accepted.store(true, std::memory_order_release);
+                        }
+                        dst.wake();
                     }
-                    inbound.push_back(std::move(link));
                 }
             }
 
-            size_t idx = 2;
+            size_t idx = wake_pfd_idx + 1;
             for (int pid : out_ids) {
                 short rev = pfds[idx++].revents;
                 auto it = outbound.find(pid);
@@ -850,11 +956,11 @@ class ReplTransport {
                 else
                     ++in_i;
             }
-            sync_connected_peers(outbound, cached_connected);
+            sync_connected_peers(worker, outbound, cached_connected);
         }
         {
             std::lock_guard lock(conn_mu_);
-            connected_peers_.clear();
+            worker.connected_peers.clear();
         }
     }
 
@@ -863,27 +969,38 @@ class ReplTransport {
     std::atomic<uint64_t> frames_received{0};
 
     ReplTransport(int self_id, size_t shard_count, ReplEndpoint listen_ep,
-                  std::vector<ReplEndpoint> peers)
-        : self_id_(self_id), shard_count_(shard_count), listen_ep_(std::move(listen_ep)),
-          peers_(std::move(peers)) {
+                  std::vector<ReplEndpoint> peers, size_t io_threads = 1,
+                  bool auto_bind_default = true)
+        : self_id_(self_id), shard_count_(shard_count),
+          io_thread_count_(std::clamp<size_t>(io_threads ? io_threads : 1, 1, 16)),
+          listen_ep_(std::move(listen_ep)), peers_(std::move(peers)),
+          owner_to_part_(shard_count) {
         if (self_id_ <= 0 || shard_count_ == 0)
             throw std::invalid_argument("invalid ReplTransport config");
-        if (pipe(wakeup_))
-            throw std::runtime_error("repl transport wakeup pipe");
-        if (fcntl(wakeup_[0], F_SETFL, O_NONBLOCK) || fcntl(wakeup_[1], F_SETFL, O_NONBLOCK)) {
-            close(wakeup_[0]);
-            close(wakeup_[1]);
-            throw std::runtime_error("repl transport wakeup nonblocking");
+        for (size_t p = 0; p < kMaxPartitions; ++p)
+            part_to_owner_[p].store(
+                (auto_bind_default && p < shard_count_) ? static_cast<int32_t>(p) : -1,
+                std::memory_order_relaxed);
+        for (size_t o = 0; o < shard_count_; ++o)
+            owner_to_part_[o].store(auto_bind_default ? static_cast<int32_t>(o) : -1,
+                                    std::memory_order_relaxed);
+        io_workers_.reserve(io_thread_count_);
+        for (size_t i = 0; i < io_thread_count_; ++i) {
+            auto w = std::make_unique<IoWorker>();
+            w->index = i;
+            if (pipe(w->wakeup))
+                throw std::runtime_error("repl transport wakeup pipe");
+            if (fcntl(w->wakeup[0], F_SETFL, O_NONBLOCK) ||
+                fcntl(w->wakeup[1], F_SETFL, O_NONBLOCK))
+                throw std::runtime_error("repl transport wakeup nonblocking");
+            io_workers_.push_back(std::move(w));
         }
 #ifdef TOWER_SERVER_TLS
         const char* pem = std::getenv("TOWER_PEER_PEM");
         const char* ca = std::getenv("TOWER_PEER_CA");
         if (pem && *pem) {
-            if (!ca || !*ca) {
-                close(wakeup_[0]);
-                close(wakeup_[1]);
+            if (!ca || !*ca)
                 throw std::invalid_argument("TOWER_PEER_PEM requires TOWER_PEER_CA");
-            }
             server_ctx_ = make_tls_ctx(TLS_server_method(), pem, ca);
             client_ctx_ = make_tls_ctx(TLS_client_method(), pem, ca);
             use_tls_ = true;
@@ -892,23 +1009,75 @@ class ReplTransport {
         queues_.reserve(shard_count_);
         for (size_t i = 0; i < shard_count_; ++i)
             queues_.push_back(std::make_shared<ReplOwnerQueue>());
-        try {
-            listen_fd_ = bind_listener(listen_ep_);
-        } catch (...) {
-            close(wakeup_[0]);
-            close(wakeup_[1]);
-            throw;
-        }
+        listen_fd_ = bind_listener(listen_ep_);
     }
 
     ~ReplTransport() {
         stop();
         if (listen_fd_ >= 0)
             close(listen_fd_);
-        if (wakeup_[0] >= 0)
-            close(wakeup_[0]);
-        if (wakeup_[1] >= 0)
-            close(wakeup_[1]);
+    }
+
+    size_t io_threads() const noexcept { return io_thread_count_; }
+
+    int32_t owner_for_partition(uint32_t pid) const noexcept {
+        if (pid >= kMaxPartitions)
+            return -1;
+        return part_to_owner_[pid].load(std::memory_order_acquire);
+    }
+
+    int32_t partition_for_owner(size_t owner) const noexcept {
+        if (owner >= owner_to_part_.size())
+            return -1;
+        return owner_to_part_[owner].load(std::memory_order_acquire);
+    }
+
+    int32_t ensure_partition_owner(uint32_t pid) {
+        if (pid >= kMaxPartitions)
+            return -1;
+        const int32_t existing = part_to_owner_[pid].load(std::memory_order_acquire);
+        if (existing >= 0)
+            return existing;
+        std::lock_guard lock(part_map_mu_);
+        const int32_t again = part_to_owner_[pid].load(std::memory_order_relaxed);
+        if (again >= 0)
+            return again;
+        // Prefer exact 1:1 pid == owner when free.
+        if (pid < shard_count_ && owner_to_part_[pid].load(std::memory_order_relaxed) < 0) {
+            owner_to_part_[pid].store(static_cast<int32_t>(pid), std::memory_order_release);
+            part_to_owner_[pid].store(static_cast<int32_t>(pid), std::memory_order_release);
+            return static_cast<int32_t>(pid);
+        }
+        for (size_t o = 0; o < shard_count_; ++o) {
+            if (owner_to_part_[o].load(std::memory_order_relaxed) < 0) {
+                owner_to_part_[o].store(static_cast<int32_t>(pid), std::memory_order_release);
+                part_to_owner_[pid].store(static_cast<int32_t>(o), std::memory_order_release);
+                return static_cast<int32_t>(o);
+            }
+        }
+        return -1;
+    }
+
+    void release_partition_owner(uint32_t pid, size_t owner) {
+        if (pid >= kMaxPartitions || owner >= shard_count_)
+            return;
+        std::lock_guard lock(part_map_mu_);
+        if (part_to_owner_[pid].load(std::memory_order_relaxed) == static_cast<int32_t>(owner))
+            part_to_owner_[pid].store(-1, std::memory_order_release);
+        if (owner_to_part_[owner].load(std::memory_order_relaxed) == static_cast<int32_t>(pid))
+            owner_to_part_[owner].store(-1, std::memory_order_release);
+    }
+
+    bool bind_partition_exact(uint32_t pid, size_t owner) {
+        if (pid >= kMaxPartitions || owner >= shard_count_)
+            return false;
+        std::lock_guard lock(part_map_mu_);
+        if (part_to_owner_[pid].load(std::memory_order_relaxed) >= 0 ||
+            owner_to_part_[owner].load(std::memory_order_relaxed) >= 0)
+            return false;
+        part_to_owner_[pid].store(static_cast<int32_t>(owner), std::memory_order_release);
+        owner_to_part_[owner].store(static_cast<int32_t>(pid), std::memory_order_release);
+        return true;
     }
 
     void attach_owner(size_t owner, int wake_fd) {
@@ -927,105 +1096,72 @@ class ReplTransport {
     }
 
     void start() {
-        if (!worker_.joinable())
-            worker_ = std::jthread([this](std::stop_token token) { run(token); });
+        for (size_t i = 0; i < io_workers_.size(); ++i) {
+            if (!io_workers_[i]->thread.joinable()) {
+                io_workers_[i]->thread = std::jthread(
+                    [this, i](std::stop_token token) { run_worker(i, token); });
+            }
+        }
     }
 
     void stop() {
-        if (worker_.joinable()) {
-            worker_.request_stop();
-            wake_io();
-            worker_.join();
+        for (auto& w : io_workers_) {
+            if (w->thread.joinable())
+                w->thread.request_stop();
+        }
+        wake_all_io();
+        for (auto& w : io_workers_) {
+            if (w->thread.joinable())
+                w->thread.join();
         }
     }
 
     void broadcast_batch(View encoded_batch) {
-        auto wire = encode_repl_wire(ReplWireType::batch, encoded_batch);
-        {
-            std::lock_guard lock(out_mu_);
-            outbox_.push_back(OutboundMsg{0, std::move(wire)});
-            out_has_work_.store(true, std::memory_order_release);
-        }
+        enqueue_out(0, encode_repl_wire(ReplWireType::batch, encoded_batch));
         frames_sent.fetch_add(1, std::memory_order_relaxed);
-        wake_io();
     }
 
     void send_batch_to(int target_node, View encoded_batch) {
-        auto wire = encode_repl_wire(ReplWireType::batch, encoded_batch);
-        {
-            std::lock_guard lock(out_mu_);
-            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
-            out_has_work_.store(true, std::memory_order_release);
-        }
+        enqueue_out(target_node, encode_repl_wire(ReplWireType::batch, encoded_batch));
         frames_sent.fetch_add(1, std::memory_order_relaxed);
-        wake_io();
     }
 
     void send_ack(int target_node, const Ack& ack) {
-        auto wire = encode_repl_wire(ReplWireType::ack, ack.encode());
-        {
-            std::lock_guard lock(out_mu_);
-            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
-            out_has_work_.store(true, std::memory_order_release);
-        }
+        enqueue_out(target_node, encode_repl_wire(ReplWireType::ack, ack.encode()));
         frames_sent.fetch_add(1, std::memory_order_relaxed);
-        wake_io();
     }
 
     void send_catchup_req(int target_node, uint32_t partition_id, uint64_t epoch,
                           uint64_t after_lsn) {
-        auto wire = encode_repl_catchup_req(partition_id, epoch, after_lsn);
-        {
-            std::lock_guard lock(out_mu_);
-            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
-            out_has_work_.store(true, std::memory_order_release);
-        }
-        wake_io();
+        enqueue_out(target_node, encode_repl_catchup_req(partition_id, epoch, after_lsn));
     }
 
     bool send_live_begin(int target_node, uint32_t partition_id, uint64_t epoch,
                          uint64_t base_lsn) {
-        if (target_node <= 0 || target_node == self_id_ || partition_id >= shard_count_)
+        if (target_node <= 0 || target_node == self_id_ || partition_id >= kMaxPartitions)
             return false;
-        auto wire = encode_repl_live_begin(partition_id, epoch, base_lsn);
-        {
-            std::lock_guard lock(out_mu_);
-            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
-            out_has_work_.store(true, std::memory_order_release);
-        }
+        enqueue_out(target_node, encode_repl_live_begin(partition_id, epoch, base_lsn));
         frames_sent.fetch_add(1, std::memory_order_relaxed);
-        wake_io();
         return true;
     }
 
     bool send_live_chunk(int target_node, uint32_t partition_id, uint64_t epoch,
                          uint64_t chunk_seq, View live_frame) {
-        if (target_node <= 0 || target_node == self_id_ || partition_id >= shard_count_ ||
+        if (target_node <= 0 || target_node == self_id_ || partition_id >= kMaxPartitions ||
             live_frame.size() > (64u << 20) - 20u)
             return false;
-        auto wire = encode_repl_live_chunk(partition_id, epoch, chunk_seq, live_frame);
-        {
-            std::lock_guard lock(out_mu_);
-            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
-            out_has_work_.store(true, std::memory_order_release);
-        }
+        enqueue_out(target_node,
+                    encode_repl_live_chunk(partition_id, epoch, chunk_seq, live_frame));
         frames_sent.fetch_add(1, std::memory_order_relaxed);
-        wake_io();
         return true;
     }
 
     bool send_live_end(int target_node, uint32_t partition_id, uint64_t epoch,
                        uint64_t base_lsn) {
-        if (target_node <= 0 || target_node == self_id_ || partition_id >= shard_count_)
+        if (target_node <= 0 || target_node == self_id_ || partition_id >= kMaxPartitions)
             return false;
-        auto wire = encode_repl_live_end(partition_id, epoch, base_lsn);
-        {
-            std::lock_guard lock(out_mu_);
-            outbox_.push_back(OutboundMsg{target_node, std::move(wire)});
-            out_has_work_.store(true, std::memory_order_release);
-        }
+        enqueue_out(target_node, encode_repl_live_end(partition_id, epoch, base_lsn));
         frames_sent.fetch_add(1, std::memory_order_relaxed);
-        wake_io();
         return true;
     }
 
@@ -1033,6 +1169,7 @@ class ReplTransport {
         if (ep.node_id <= 0 || ep.node_id == self_id_ || ep.host.empty() || ep.port < 1 ||
             ep.port > 65535)
             return false;
+        const size_t widx = worker_for_peer(ep.node_id);
         {
             std::lock_guard lock(peers_mu_);
             bool found = false;
@@ -1042,20 +1179,25 @@ class ReplTransport {
                         return false;
                     existing.host = std::move(ep.host);
                     existing.port = ep.port;
-                    removed_peers_.erase(ep.node_id);
-                    reconnect_peers_.insert(ep.node_id);
+                    for (auto& w : io_workers_)
+                        w->removed_peers.erase(ep.node_id);
+                    io_workers_[widx]->reconnect_peers.insert(ep.node_id);
                     found = true;
                     break;
                 }
             }
             if (!found) {
-                if (removed_peers_.erase(ep.node_id) > 0)
-                    reconnect_peers_.insert(ep.node_id);
+                bool was_removed = false;
+                for (auto& w : io_workers_)
+                    was_removed |= (w->removed_peers.erase(ep.node_id) > 0);
+                if (was_removed)
+                    io_workers_[widx]->reconnect_peers.insert(ep.node_id);
                 peers_.push_back(std::move(ep));
             }
-            peers_dirty_.store(true, std::memory_order_release);
+            for (auto& w : io_workers_)
+                w->peers_dirty.store(true, std::memory_order_release);
         }
-        wake_io();
+        wake_all_io();
         return true;
     }
 
@@ -1069,17 +1211,25 @@ class ReplTransport {
             if (it == peers_.end())
                 return false;
             peers_.erase(it);
-            reconnect_peers_.erase(node_id);
-            removed_peers_.insert(node_id);
-            peers_dirty_.store(true, std::memory_order_release);
+            for (auto& w : io_workers_) {
+                w->reconnect_peers.erase(node_id);
+                w->removed_peers.insert(node_id);
+                w->peers_dirty.store(true, std::memory_order_release);
+            }
         }
-        wake_io();
+        wake_all_io();
         return true;
     }
 
     std::vector<int> connected_peers() const {
-        std::lock_guard lock(conn_mu_);
-        return connected_peers_;
+        std::vector<int> merged;
+        {
+            std::lock_guard lock(conn_mu_);
+            for (const auto& w : io_workers_)
+                merged.insert(merged.end(), w->connected_peers.begin(), w->connected_peers.end());
+        }
+        std::sort(merged.begin(), merged.end());
+        return merged;
     }
 };
 

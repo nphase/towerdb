@@ -278,7 +278,7 @@ void test_repl_transport_dynamic_and_live_stream() {
     c1.records.push_back(Record{"k3", "v3", 0, false});
 
     assert(!n1.send_live_begin(1, 0, 7, 100)); // self rejected
-    assert(!n1.send_live_begin(4, 99, 7, 100)); // out-of-range partition rejected
+    assert(!n1.send_live_begin(4, static_cast<uint32_t>(ReplTransport::kMaxPartitions), 7, 100)); // out-of-range partition rejected
     assert(n1.send_live_begin(4, 0, 7, 100));
     assert(n1.send_live_chunk(4, 0, 7, 0, c0.encode()));
     assert(n1.send_live_chunk(4, 0, 7, 1, c1.encode()));
@@ -333,11 +333,69 @@ void test_repl_transport_dynamic_and_live_stream() {
     std::cout << "[PASS] ReplTransport dynamic N-node peers + TWRLIVE1 live streaming\n";
 }
 
+void test_repl_transport_multithreaded_and_decoupled() {
+    const int p1 = pick_free_port();
+    const int p2 = pick_free_port();
+    ReplEndpoint ep1{1, "127.0.0.1", p1};
+    ReplEndpoint ep2{2, "127.0.0.1", p2};
+
+    // 2 local shards, 2 IO threads, decoupled partition mapping (auto_bind_default=false).
+    ReplTransport n1(1, 2, ep1, {ep2}, 2, false);
+    ReplTransport n2(2, 2, ep2, {ep1}, 2, false);
+    assert(n1.io_threads() == 2 && n2.io_threads() == 2);
+    assert(n1.owner_for_partition(17) == -1);
+    assert(n1.ensure_partition_owner(17) == 0);
+    assert(n1.ensure_partition_owner(19) == 1);
+    assert(n1.ensure_partition_owner(21) == -1); // all 2 local shards occupied
+    assert(n2.bind_partition_exact(17, 1));
+    assert(n2.owner_for_partition(17) == 1 && n2.partition_for_owner(1) == 17);
+
+    n1.start();
+    n2.start();
+    assert(wait_until([&] {
+        return n1.connected_peers() == std::vector<int>{2} &&
+               n2.connected_peers() == std::vector<int>{1};
+    }));
+
+    ReplBatch b;
+    b.partition_id = 17;
+    b.epoch = 3;
+    b.lsn = 42;
+    b.tier = ReplTier::durable;
+    b.mutations.push_back(ReplMutation::make_set("decoupled_k", "decoupled_v", 0));
+    n1.send_batch_to(2, b.encode());
+
+    std::vector<ReplInboundEvent> q1;
+    assert(wait_until([&] {
+        n2.queue(1).drain(q1, 16);
+        return !q1.empty();
+    }));
+    assert(q1[0].type == ReplWireType::batch && q1[0].partition_id == 17 && q1[0].after_lsn == 42);
+
+    tower::repl::Ack ack{2, 3, 42, true, 17};
+    n2.send_ack(1, ack);
+    std::vector<ReplInboundEvent> q0;
+    assert(wait_until([&] {
+        n1.queue(0).drain(q0, 16);
+        return !q0.empty();
+    }));
+    assert(q0[0].type == ReplWireType::ack && q0[0].partition_id == 17 && q0[0].after_lsn == 42);
+
+    n1.release_partition_owner(17, 0);
+    assert(n1.owner_for_partition(17) == -1 && n1.partition_for_owner(0) == -1);
+    assert(n1.ensure_partition_owner(21) == 0);
+
+    n2.stop();
+    n1.stop();
+    std::cout << "[PASS] ReplTransport multi-threaded IO + decoupled partition_id -> owner\n";
+}
+
 } // namespace
 
 int main() {
     test_watermark_file();
     test_repl_transport_dynamic_and_live_stream();
+    test_repl_transport_multithreaded_and_decoupled();
     std::cout << "All repl_transport_test checks passed.\n";
     return 0;
 }

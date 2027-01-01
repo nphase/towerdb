@@ -110,6 +110,7 @@ struct Config {
     std::string repl_listen;
     std::string repl_host = "127.0.0.1";
     std::vector<repl::ReplEndpoint> repl_peers;
+    size_t repl_io_threads = 0; // 0 = auto (2 when shards >= 4, else 1)
     bool cluster_mode = false;
     int g0_voter_id = 0;
     std::vector<repl::ReplEndpoint> g0_voters;
@@ -554,6 +555,9 @@ inline Config options(int argc, char** argv) {
         } else if (k == "--repl-peers") {
             repl_flags_set = true;
             c.repl_peers = repl::parse_repl_peers_csv(v);
+        } else if (k == "--repl-io-threads") {
+            repl_flags_set = true;
+            c.repl_io_threads = number(v, 16);
         } else if (k == "--g0-voters") {
             c.g0_voters = repl::parse_repl_peers_csv(v);
         } else if (k == "--g0-voter-id") {
@@ -563,7 +567,7 @@ inline Config options(int argc, char** argv) {
         } else if (k == "--g0-dir") {
             c.g0_dir = std::string(v);
         } else if (k == "--g0-partitions") {
-            c.g0_partitions = number(v, 64);
+            c.g0_partitions = number(v, 4096);
         } else if (k == "--g0-rf") {
             c.g0_rf = number(v, 64);
         } else if (k == "--slot-scheme") {
@@ -680,10 +684,15 @@ inline Config options(int argc, char** argv) {
         throw std::invalid_argument("--sector-gets requires SPDK, --reactor, --read-depth at least 2 and no page cache");
     if (c.poll_gets_before_service && (!c.reactor || c.read_depth < 2 || !c.file.empty()))
         throw std::invalid_argument("--poll-gets-before-service requires SPDK, --reactor and --read-depth at least 2");
-    if (c.share_gets && (!c.reactor || c.read_depth < 2 || !c.file.empty()))
-        throw std::invalid_argument("--share-gets requires SPDK, --reactor and --read-depth at least 2");
-    if (c.async_mget && (!c.yield_reads || !c.overlap || c.read_depth < 2 || !c.file.empty()))
-        throw std::invalid_argument("--async-mget requires SPDK, --overlap-reads, --read-depth at least 2 and --yield-reads or --work-budgets");
+#ifdef TOWER_IO_URING
+    constexpr bool file_async_io = true;
+#else
+    constexpr bool file_async_io = false;
+#endif
+    if (c.share_gets && (!c.reactor || c.read_depth < 2 || (!c.file.empty() && !file_async_io)))
+        throw std::invalid_argument("--share-gets requires SPDK (or Linux io_uring), --reactor and --read-depth at least 2");
+    if (c.async_mget && (!c.yield_reads || !c.overlap || c.read_depth < 2 || (!c.file.empty() && !file_async_io)))
+        throw std::invalid_argument("--async-mget requires SPDK (or Linux io_uring), --overlap-reads, --read-depth at least 2 and --yield-reads or --work-budgets");
     if (c.overwrite_cache_mib && (!c.async_probes || c.format != Engine::Format::ring))
         throw std::invalid_argument("--overwrite-cache-mib requires --ring and --async-probes");
     if (c.publish_during_gets && (c.format != Engine::Format::ring || !c.async_probes || !c.work_budgets))
@@ -717,12 +726,13 @@ inline Config options(int argc, char** argv) {
         throw std::invalid_argument("descriptor FUA requires --ring and durable SPDK --async-writes");
     if (c.descriptor_fua && !c.tcp.empty())
         throw std::invalid_argument("descriptor FUA requires direct PCIe");
-    if (c.async_writes && (!c.overlap || !c.file.empty()))
-        throw std::invalid_argument("--async-writes requires SPDK and --overlap-reads");
+    if (c.async_writes && (!c.overlap || (!c.file.empty() && !file_async_io)))
+        throw std::invalid_argument("--async-writes requires SPDK (or Linux io_uring) and --overlap-reads");
     if (c.overlap &&
-        (c.mode != "durable" || (c.file.empty() ? !c.reactor || c.read_depth < 2 : c.reactor)))
+        (c.mode != "durable" ||
+         ((c.file.empty() || (file_async_io && c.reactor)) ? !c.reactor || c.read_depth < 2 : c.reactor)))
         throw std::invalid_argument(
-            "--overlap-reads requires durable mode and a file worker or concurrent SPDK reactor");
+            "--overlap-reads requires durable mode and a file worker or concurrent SPDK/io_uring reactor");
     if (c.yield_reads && (!c.reactor || !c.overlap))
         throw std::invalid_argument("--yield-reads and --work-budgets require --reactor and --overlap-reads");
     if (c.adaptive_wake && (!c.reactor || c.shards < 2))
@@ -770,8 +780,8 @@ inline Config options(int argc, char** argv) {
         throw std::invalid_argument("--trace-requests requires --reactor");
     if (c.reactor && c.shards > 1 && (c.profile_get || c.trace_requests))
         throw std::invalid_argument("request profiling requires one reactor");
-    if (c.read_depth > 1 && (!c.reactor || !c.file.empty()))
-        throw std::invalid_argument("concurrent reads require --reactor and SPDK");
+    if (c.read_depth > 1 && (!c.reactor || (!c.file.empty() && !file_async_io)))
+        throw std::invalid_argument("concurrent reads require --reactor and SPDK (or Linux io_uring)");
     if (c.replay_depth > 1 && (!c.reactor || !c.file.empty()))
         throw std::invalid_argument("--replay-depth above one requires --reactor and SPDK");
 #ifdef TOWER_SCRATCH
@@ -815,8 +825,8 @@ inline Config options(int argc, char** argv) {
             throw std::invalid_argument("--cluster-mode requires --repl-listen");
         if (c.g0_partitions == 0)
             c.g0_partitions = c.shards;
-        if (c.g0_partitions > c.shards)
-            throw std::invalid_argument("--g0-partitions cannot exceed --shards");
+        if (c.g0_partitions > repl::ReplTransport::kMaxPartitions)
+            throw std::invalid_argument("--g0-partitions exceeds maximum (4096)");
         if (!repl_lease_set)
             c.repl_lease_ms = c.g0_lease_ms;
         if (!repl_role_set)

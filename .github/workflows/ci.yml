@@ -26,6 +26,7 @@ jobs:
             libssl-dev \
             libuv1-dev \
             libraft-dev \
+            liburing-dev \
             python3-redis \
             openssl
 
@@ -35,12 +36,12 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DTOWER_RAFT=ON
           cmake --build build-release -j"$(nproc)" \
-            --target towerd towerctl tower_pb cluster_topology_tests primary_backup_tests reactor_repl_tests repl_transport_test fuzz_smoke
+            --target towerd towerctl device_tests cluster_topology_tests primary_backup_tests reactor_repl_tests repl_transport_test fuzz_smoke
 
       - name: Test (Release)
         run: |
           ctest --test-dir build-release --output-on-failure \
-            -R "^(cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|chaos_linearizability|pb_cluster)$"
+            -R "^(device|cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|security_backup|chaos_linearizability)$"
 
       - name: Check fill results
         run: python3 -B tests/fill_results.py --check
@@ -52,14 +53,14 @@ jobs:
             -DTOWER_RAFT=ON \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
           cmake --build build-asan -j"$(nproc)" \
-            --target towerd towerctl tower_pb cluster_topology_tests primary_backup_tests reactor_repl_tests repl_transport_test fuzz_smoke
+            --target towerd towerctl device_tests cluster_topology_tests primary_backup_tests reactor_repl_tests repl_transport_test fuzz_smoke
 
       - name: Test (ASan+UBSan)
         env:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
           ctest --test-dir build-asan --output-on-failure \
-            -R "^(cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|chaos_linearizability|pb_cluster)$"
+            -R "^(device|cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|security_backup|chaos_linearizability)$"
 
   macos:
     name: macOS (Release)

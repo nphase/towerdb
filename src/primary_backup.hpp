@@ -938,6 +938,7 @@ class PartitionReplica {
 
     int node_id() const noexcept { return node_id_; }
     uint32_t partition_id() const noexcept { return partition_id_; }
+    void set_partition_id(uint32_t pid) noexcept { partition_id_ = pid; }
     Engine& engine() noexcept { return db_; }
     const Engine& engine() const noexcept { return db_; }
     ReplicaRole role() const noexcept { return role_; }

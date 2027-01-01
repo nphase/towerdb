@@ -92,12 +92,11 @@ def validate_dockerfile() -> None:
     assert re.search(r"(?m)^FROM\s+ubuntu:24\.04\s+AS\s+builder\b", df), "missing ubuntu:24.04 builder stage"
     assert re.search(r"(?m)^FROM\s+ubuntu:24\.04\s+AS\s+runtime\b", df), "missing ubuntu:24.04 runtime stage"
 
-    for pkg in ("build-essential", "cmake", "pkg-config", "libssl-dev", "libuv1-dev", "libraft-dev"):
+    for pkg in ("build-essential", "cmake", "pkg-config", "libssl-dev", "libuv1-dev", "libraft-dev", "liburing-dev"):
         assert pkg in df, f"Dockerfile builder missing {pkg}"
     for flag in (
         "-DCMAKE_BUILD_TYPE=Release",
         "-DTOWER_RAFT=ON",
-        "-DTOWER_LEGACY_PROTOTYPES=OFF",
     ):
         assert flag in df, f"Dockerfile missing cmake flag {flag}"
     for target in ("towerd", "towerctl"):
