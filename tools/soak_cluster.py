@@ -683,10 +683,56 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         next_sample = t0 + sample_interval
         next_ckpt = t0 + checkpoint_interval
         next_restart = t0 + args.rolling_restart_interval if args.rolling_restart_interval > 0 else float("inf")
-        next_sigkill = t0 + args.sigkill_interval if args.sigkill_interval > 0 else float("inf")
+        if args.sigkill_interval > 0:
+            # Stagger SIGKILL away from rolling restarts so two voters are never cycled together.
+            if args.rolling_restart_interval > 0:
+                next_sigkill = t0 + (min(args.rolling_restart_interval, args.sigkill_interval) / 2.0)
+            else:
+                next_sigkill = t0 + args.sigkill_interval
+        else:
+            next_sigkill = float("inf")
         next_backup = t0 + args.backup_interval if args.backup_interval > 0 else float("inf")
         restart_rr = 0
         backup_idx = 0
+
+        def wait_all_nodes_reachable(timeout_s: float = 30.0) -> bool:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                all_up = True
+                for _, (h, p) in endpoints.items():
+                    try:
+                        c = RespConn(h, p, timeout=1.5)
+                        try:
+                            tag, _ = c.cmd("PING")
+                            if tag == "-":
+                                all_up = False
+                        finally:
+                            c.close()
+                    except OSError:
+                        all_up = False
+                    if not all_up:
+                        break
+                if all_up:
+                    return True
+                time.sleep(0.5)
+            return False
+
+        def wait_node_ready(nid: int, timeout_s: float = 20.0) -> bool:
+            h, p = endpoints[nid]
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                try:
+                    c = RespConn(h, p, timeout=1.5)
+                    try:
+                        tag, _ = c.cmd("PING")
+                        if tag != "-":
+                            return True
+                    finally:
+                        c.close()
+                except OSError:
+                    pass
+                time.sleep(0.5)
+            return False
 
         try:
             while True:
@@ -760,10 +806,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             local_cluster.wait_ready(victim, timeout=10.0)
                             ev["ok"] = True
                         elif ssh_prefix:
+                            if not wait_all_nodes_reachable(timeout_s=30.0):
+                                raise RuntimeError("cluster not fully healthy before rolling restart")
                             host = endpoints[victim][0]
-                            subprocess.run(ssh_prefix + [host, "pkill -TERM towerd || true"], check=False, timeout=15)
-                            time.sleep(1.0)
-                            subprocess.run(ssh_prefix + [host, f"nohup {args.restart_script} >/dev/null 2>&1 &"], check=True, timeout=15)
+                            stop_and_start = (
+                                "pkill -TERM -x towerd || true; "
+                                "for _ in $(seq 1 30); do pgrep -x towerd >/dev/null || break; sleep 0.5; done; "
+                                "pkill -9 -x towerd 2>/dev/null || true; sleep 0.5; "
+                                f"nohup {args.restart_script} </dev/null >/dev/null 2>&1 &"
+                            )
+                            subprocess.run(ssh_prefix + [host, stop_and_start], check=True, timeout=30)
+                            if not wait_node_ready(victim, timeout_s=20.0):
+                                raise RuntimeError(f"node {victim} did not become ready after rolling restart")
                             ev["ok"] = True
                     except Exception as e:
                         ev["error"] = str(e)
@@ -783,10 +837,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             local_cluster.wait_ready(victim, timeout=10.0)
                             ev["ok"] = True
                         elif ssh_prefix:
+                            if not wait_all_nodes_reachable(timeout_s=30.0):
+                                raise RuntimeError("cluster not fully healthy before sigkill")
                             host = endpoints[victim][0]
-                            subprocess.run(ssh_prefix + [host, "pkill -9 towerd || true"], check=False, timeout=15)
-                            time.sleep(2.0)
-                            subprocess.run(ssh_prefix + [host, f"nohup {args.restart_script} >/dev/null 2>&1 &"], check=True, timeout=15)
+                            kill_and_start = (
+                                "pkill -9 -x towerd || true; "
+                                "for _ in $(seq 1 10); do pgrep -x towerd >/dev/null || break; sleep 0.2; done; "
+                                "sleep 2.0; "
+                                f"nohup {args.restart_script} </dev/null >/dev/null 2>&1 &"
+                            )
+                            subprocess.run(ssh_prefix + [host, kill_and_start], check=True, timeout=30)
+                            if not wait_node_ready(victim, timeout_s=20.0):
+                                raise RuntimeError(f"node {victim} did not become ready after sigkill")
                             ev["ok"] = True
                     except Exception as e:
                         ev["error"] = str(e)
@@ -800,15 +862,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     bak_path = tmp_root / f"soak_backup_{backup_idx}.twrbak"
                     bev: Dict[str, Any] = {"t_sec": round(now - t0, 2), "host": host, "port": port, "ok": False}
                     try:
-                        res = subprocess.run(
-                            [args.towerctl, "backup", host, str(port), str(bak_path)],
-                            capture_output=True,
-                            text=True,
-                            timeout=60,
-                            check=False,
-                        )
-                        bev["returncode"] = res.returncode
-                        bev["ok"] = res.returncode == 0 and "backup ok" in res.stdout
+                        for attempt in range(3):
+                            res = subprocess.run(
+                                [args.towerctl, "backup", host, str(port), str(bak_path)],
+                                capture_output=True,
+                                text=True,
+                                timeout=60,
+                                check=False,
+                            )
+                            bev["returncode"] = res.returncode
+                            bev["attempts"] = attempt + 1
+                            if res.returncode == 0 and "backup ok" in res.stdout:
+                                bev["ok"] = True
+                                break
+                            if "BUSY" in res.stderr or "BUSY" in res.stdout:
+                                time.sleep(1.0)
+                                continue
+                            break
                         if bak_path.exists():
                             bev["bytes"] = bak_path.stat().st_size
                             bak_path.unlink(missing_ok=True)

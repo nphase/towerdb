@@ -229,6 +229,7 @@ struct Server {
     struct PendingBackup {
         bool is_import = false;
         bool has_local = false;
+        bool done_set = false;
         ReplyTarget local_target;
         std::vector<std::future<std::string>> remotes;
         std::promise<std::string> done;
@@ -1082,6 +1083,10 @@ struct Server {
                 ++it;
                 continue;
             }
+            if (pb.done_set) {
+                it = pending_backups.erase(it);
+                continue;
+            }
             bool all_ready = true;
             for (auto& f : pb.remotes) {
                 if (f.wait_for(seconds(0)) != std::future_status::ready) {
@@ -1529,6 +1534,7 @@ struct Server {
                 if (!fut.valid()) {
                     pb.remotes.clear();
                     pb.done.set_value("-BUSY reactor inbox full\r\n");
+                    pb.done_set = true;
                     client.pending = pb.done.get_future();
                     return;
                 }
@@ -1585,6 +1591,7 @@ struct Server {
                 if (!fut.valid()) {
                     pb.remotes.clear();
                     pb.done.set_value("-BUSY reactor inbox full\r\n");
+                    pb.done_set = true;
                     client.pending = pb.done.get_future();
                     return;
                 }
@@ -1666,6 +1673,7 @@ struct Server {
                 if (!fut.valid()) {
                     pb.remotes.clear();
                     pb.done.set_value("-BUSY reactor inbox full\r\n");
+                    pb.done_set = true;
                     client.pending = pb.done.get_future();
                     return;
                 }
@@ -1727,6 +1735,7 @@ struct Server {
                 if (!fut.valid()) {
                     pb.remotes.clear();
                     pb.done.set_value("-BUSY reactor inbox full\r\n");
+                    pb.done_set = true;
                     client.pending = pb.done.get_future();
                     return;
                 }
