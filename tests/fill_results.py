@@ -304,7 +304,7 @@ if all(path.exists() for path in sources):
         "wide", "wake", "spread", "hold", "issued", "admit", "margin", "drivers", "dispatch", "ramp", "progress", "alloc", "prefix", "cycle", "set"}
     assert all(r["CAPACITY"]["refused"] == 0 for r in qualified)
     assert f"{len(qualified)} of {len(trials)} runs" in register
-    for page in ("README.md", "docs/status.md"):
+    for page in ("docs/benchmarks.md", "docs/status.md"):
         summary = (repo / page).read_text()
         assert f"[{len(trials)} local SPDK trials]" in summary
         assert f"validation.md#recent-latency-and-capacity-checks), {len(qualified)} met" in summary

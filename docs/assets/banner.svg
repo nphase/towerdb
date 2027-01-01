@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="TowerDB — High-density, NVMe-native key-value store">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="55%" stop-color="#111C33"/>
+      <stop offset="100%" stop-color="#0D172A"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="tierTop" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+    <linearGradient id="tierMid" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="tierBot" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E293B" stroke-width="1" opacity="0.6"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="300" rx="16" fill="url(#bg)"/>
+  <rect width="1200" height="300" rx="16" fill="url(#grid)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="298.5" rx="15.25" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Subtle ambient glow -->
+  <ellipse cx="180" cy="150" rx="160" ry="110" fill="#38BDF8" opacity="0.08"/>
+  <ellipse cx="1020" cy="80" rx="220" ry="120" fill="#818CF8" opacity="0.07"/>
+
+  <!-- TowerDB geometric emblem (layered NVMe stack / tower) -->
+  <g transform="translate(88, 66)">
+    <rect x="0" y="0" width="168" height="168" rx="24" fill="#0F172A" stroke="#1E293B" stroke-width="2"/>
+    <!-- Top beacon / cap -->
+    <polygon points="84,26 126,48 84,70 42,48" fill="url(#tierTop)"/>
+    <!-- Middle tier -->
+    <polygon points="42,76 84,98 126,76 126,92 84,114 42,92" fill="url(#tierMid)" opacity="0.92"/>
+    <!-- Bottom tier -->
+    <polygon points="42,106 84,128 126,106 126,122 84,144 42,122" fill="url(#tierBot)" opacity="0.88"/>
+    <!-- Highlight line -->
+    <line x1="84" y1="70" x2="84" y2="144" stroke="#0B1120" stroke-width="2" opacity="0.45"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <g transform="translate(292, 118)">
+    <text x="0" y="0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="60" font-weight="800" letter-spacing="-1.5" fill="#F8FAFC">TowerDB</text>
+    <text x="2" y="42" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="500" fill="#CBD5E1">NVMe-native, Redis-compatible key-value store for sub-millisecond adtech workloads</text>
+  </g>
+
+  <!-- Metric pills -->
+  <g transform="translate(292, 192)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <rect x="0" y="0" width="192" height="38" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="16" y="24" font-size="14" font-weight="700" fill="#38BDF8">3.76M QPS</text>
+    <text x="102" y="24" font-size="13" font-weight="500" fill="#94A3B8">24 vCPUs</text>
+
+    <rect x="206" y="0" width="198" height="38" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="222" y="24" font-size="14" font-weight="700" fill="#60A5FA">~12.6 B/key</text>
+    <text x="314" y="24" font-size="13" font-weight="500" fill="#94A3B8">DRAM</text>
+
+    <rect x="418" y="0" width="204" height="38" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="434" y="24" font-size="14" font-weight="700" fill="#818CF8">91.3 µs P99</text>
+    <text x="525" y="24" font-size="13" font-weight="500" fill="#94A3B8">mTLS GET</text>
+
+    <rect x="636" y="0" width="196" height="38" rx="8" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="652" y="24" font-size="14" font-weight="700" fill="#34D399">Linearizable</text>
+    <text x="748" y="24" font-size="13" font-weight="500" fill="#94A3B8">RF=3</text>
+  </g>
+</svg>
