@@ -2013,8 +2013,9 @@ template <class Clock> class BasicReactor {
             for (auto& w : waiters) {
                 repl_state_->untrack_pending_keys(w.keys);
                 if (w.target) {
-                    w.target->awaiting_reply = false;
                     w.target->append(std::move(w.reply));
+                    if (!target_has_pending_repl(w.target))
+                        w.target->awaiting_reply = false;
                     if (w.target->request)
                         w.target->request->ready = clock.now();
                 }
@@ -2183,35 +2184,33 @@ template <class Clock> class BasicReactor {
         }
     }
     void disconnect(ReplyTarget& target) {
-        if (target.awaiting_reply) {
-            if (repl_state_) {
-                for (auto& p : repl_state_->pending_replies)
-                    if (p.target == &target)
-                        p.target = nullptr;
-                for (auto& w : repl_state_->turn_durable_waiters)
-                    if (w.target == &target)
-                        w.target = nullptr;
-                for (auto& w : repl_state_->turn_periodic_waiters)
-                    if (w.target == &target)
-                        w.target = nullptr;
-            }
-            if (mget_target == &target)
-                mget_target = nullptr;
-            if (probing && probing->target == &target)
-                probing->target = nullptr;
-            if (writing && writing->target == &target)
-                writing->target = nullptr;
-            for (size_t i = 0; i < members; ++i)
-                if (followers[i] == &target)
-                    followers[i] = nullptr;
-            for (auto& command : queue)
-                if (command.target == &target)
-                    command.target = nullptr;
-            for (auto& s : slots)
-                if (s.target == &target)
-                    s.target = nullptr;
-            target.awaiting_reply = false;
+        if (repl_state_) {
+            for (auto& p : repl_state_->pending_replies)
+                if (p.target == &target)
+                    p.target = nullptr;
+            for (auto& w : repl_state_->turn_durable_waiters)
+                if (w.target == &target)
+                    w.target = nullptr;
+            for (auto& w : repl_state_->turn_periodic_waiters)
+                if (w.target == &target)
+                    w.target = nullptr;
         }
+        if (mget_target == &target)
+            mget_target = nullptr;
+        if (probing && probing->target == &target)
+            probing->target = nullptr;
+        if (writing && writing->target == &target)
+            writing->target = nullptr;
+        for (size_t i = 0; i < members; ++i)
+            if (followers[i] == &target)
+                followers[i] = nullptr;
+        for (auto& command : queue)
+            if (command.target == &target)
+                command.target = nullptr;
+        for (auto& s : slots)
+            if (s.target == &target)
+                s.target = nullptr;
+        target.awaiting_reply = false;
     }
     // A false return leaves the command unaccepted. The server sends BUSY.
     bool dispatch(ReplyTarget& target, Args& args, bool resp3, bool get, Query query = {}) {

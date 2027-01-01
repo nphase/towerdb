@@ -346,21 +346,15 @@ class Engine {
                !retirement.retired && !copying() && active.pending.empty();
     }
     void visit_committed(const std::function<void(const Record&)>& visitor);
-    // Incremental O(1)-RAM committed-record cursor for non-blocking live streaming.
+    // Incremental O(1)-RAM index-driven cursor for non-blocking live streaming.
     struct LiveScanCursor {
-        size_t block = 0;
-        size_t left = 0;
-        size_t gap = 0;
+        size_t slot_index = 0;
+        size_t total_slots = 0;
         unsigned bank_id = 0;
-        uint64_t start_retired = 0;
-        uint64_t scanned_pages = 0;
         uint64_t start_bank_switches = 0;
-        bool ring_mode = false;
         bool active = false;
         bool done = false;
         bool invalidated = false;
-        std::vector<Record> buffered;
-        size_t buffered_pos = 0;
 
         bool finished() const noexcept { return done || invalidated; }
     };

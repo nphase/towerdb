@@ -140,6 +140,8 @@ struct Server {
     uint64_t last_wm_save_ms = 0;
     struct LiveImportState {
         bool active = false;
+        bool ready_to_apply = false;
+        uint32_t partition_id = 0;
         int from_node = 0;
         uint64_t epoch = 0;
         uint64_t base_lsn = 0;
@@ -160,7 +162,7 @@ struct Server {
         uint64_t last_progress_ms = 0;
     };
     static constexpr size_t kLiveStreamWindow = 8;
-    static constexpr size_t kLiveStreamMaxRecords = 1024;
+    static constexpr size_t kLiveStreamMaxRecords = 256;
     static constexpr size_t kLiveStreamMaxChunkBytes = 256ULL * 1024;
     std::map<int, OutboundLiveStream> outbound_live_streams;
     std::map<int, uint64_t> last_live_export_ms;
@@ -182,23 +184,25 @@ struct Server {
             ++st.window_base;
         }
         const size_t window_limit = st.acked_up_to + kLiveStreamWindow;
-        while (!st.eof && st.window_base + st.window.size() < window_limit) {
+        // Generate at most 1 chunk per event-loop turn so client accepts, INFO,
+        // heartbeats, and live_acks are never starved on large datasets.
+        if (!st.eof && st.window_base + st.window.size() < window_limit) {
             auto res = rep->next_live_chunk(st.cursor, now, kLiveStreamMaxRecords,
                                             kLiveStreamMaxChunkBytes);
             if (!res.ok) {
                 outbound_live_streams.erase(it);
                 return;
             }
+            st.last_progress_ms = now;
             if (!res.has_chunk) {
                 st.eof = true;
                 st.total_chunks = st.window_base + st.window.size();
-                break;
-            }
-            st.window.push_back(std::move(res.encoded_chunk));
-            if (res.final_chunk) {
-                st.eof = true;
-                st.total_chunks = st.window_base + st.window.size();
-                break;
+            } else {
+                st.window.push_back(std::move(res.encoded_chunk));
+                if (res.final_chunk) {
+                    st.eof = true;
+                    st.total_chunks = st.window_base + st.window.size();
+                }
             }
         }
         const size_t avail_end = st.window_base + st.window.size();
@@ -215,6 +219,50 @@ struct Server {
             repl_transport->send_live_end(peer_id, st.partition_id, st.epoch, st.base_lsn);
             outbound_live_streams.erase(it);
         }
+    }
+    bool pump_active_live_streams() {
+        bool more_work = false;
+        if (!outbound_live_streams.empty()) {
+            const uint64_t now = now_ms();
+            std::vector<int> peers;
+            peers.reserve(outbound_live_streams.size());
+            for (const auto& [pid, _] : outbound_live_streams)
+                peers.push_back(pid);
+            for (int pid : peers) {
+                pump_live_stream(pid, now);
+                auto it = outbound_live_streams.find(pid);
+                if (it != outbound_live_streams.end()) {
+                    const auto& st = it->second;
+                    const size_t window_limit = st.acked_up_to + kLiveStreamWindow;
+                    if (!st.eof && st.window_base + st.window.size() < window_limit)
+                        more_work = true;
+                }
+            }
+        }
+        if (live_import.ready_to_apply && engine && engine->can_visit_committed()) {
+            live_import.ready_to_apply = false;
+            live_import.active = false;
+            repl::LivePartitionStream stream;
+            stream.partition_id = live_import.partition_id;
+            stream.epoch = live_import.epoch;
+            stream.base_lsn = live_import.base_lsn;
+            stream.encoded_chunks = std::move(live_import.chunks);
+            const int from_node = live_import.from_node;
+            live_import.chunks.clear();
+            if (auto* rep = reactor ? reactor->repl_replica() : nullptr) {
+                auto res = repl::import_live_partition(*rep, stream, stream.epoch, now_ms());
+                if (res.ok() && res.ack) {
+                    maybe_persist_watermark();
+                    repl_catchup_needed = false;
+                    repl_force_live_catchup = false;
+                    if (from_node > 0 && repl_transport)
+                        repl_transport->send_ack(from_node, *res.ack);
+                    if (cluster_coord)
+                        cluster_coord->request_join_isr(active_partition_id());
+                }
+            }
+        }
+        return more_work || live_import.ready_to_apply;
     }
     std::vector<int> last_reconciled_isr;
     uint64_t last_g0_lease_until = 0;
@@ -646,7 +694,7 @@ struct Server {
                     if (auto sit = outbound_live_streams.find(ev.from_node);
                         sit != outbound_live_streams.end() &&
                         sit->second.epoch == rep->current_epoch() &&
-                        now < sit->second.last_progress_ms + 3000) {
+                        now < sit->second.last_progress_ms + 15000) {
                         pump_live_stream(ev.from_node, now);
                         break;
                     }
@@ -671,6 +719,8 @@ struct Server {
             }
             case repl::ReplWireType::live_begin: {
                 live_import.active = true;
+                live_import.ready_to_apply = false;
+                live_import.partition_id = ev.partition_id;
                 live_import.from_node = ev.from_node;
                 live_import.epoch = ev.epoch;
                 live_import.base_lsn = ev.after_lsn;
@@ -710,25 +760,8 @@ struct Server {
                 if (live_import.active && ev.epoch == live_import.epoch &&
                     ev.after_lsn == live_import.base_lsn &&
                     ev.from_node == live_import.from_node) {
-                    repl::LivePartitionStream stream;
-                    stream.partition_id = ev.partition_id;
-                    stream.epoch = live_import.epoch;
-                    stream.base_lsn = live_import.base_lsn;
-                    stream.encoded_chunks = std::move(live_import.chunks);
-                    live_import.active = false;
-                    live_import.chunks.clear();
-                    if (auto* rep = reactor->repl_replica()) {
-                        auto res = repl::import_live_partition(*rep, stream, stream.epoch, now_ms());
-                        if (res.ok() && res.ack) {
-                            maybe_persist_watermark();
-                            repl_catchup_needed = false;
-                            repl_force_live_catchup = false;
-                            if (ev.from_node > 0)
-                                repl_transport->send_ack(ev.from_node, *res.ack);
-                            if (cluster_coord)
-                                cluster_coord->request_join_isr(active_partition_id());
-                        }
-                    }
+                    live_import.partition_id = ev.partition_id;
+                    live_import.ready_to_apply = true;
                 }
                 break;
             }
@@ -852,7 +885,7 @@ struct Server {
         current.final_chunk = false;
         size_t est_bytes = repl::LivePartitionChunk::min_encoded_bytes;
 
-        eng.visit_committed([&](const Record& r) {
+        eng.visit([&](const Record& r) {
             if (r.deleted || (r.expires && r.expires <= now))
                 return;
             const size_t rec_bytes = 14 + r.key.size() + r.value.size();
@@ -971,7 +1004,7 @@ struct Server {
         current.final_chunk = false;
         size_t est_bytes = repl::LivePartitionChunk::min_encoded_bytes;
 
-        eng.visit_committed([&](const Record& r) {
+        eng.visit([&](const Record& r) {
             if (r.deleted || (r.expires && r.expires <= now))
                 return;
             const uint16_t slot = cluster::slot_of(r.key, cluster::SlotScheme::crc16_16384);
@@ -1023,7 +1056,7 @@ struct Server {
             engine->commit();
 
             std::vector<Record> tombstones;
-            engine->visit_committed([&](const Record& r) {
+            engine->visit([&](const Record& r) {
                 if (r.deleted || (r.expires && r.expires <= now))
                     return;
                 const uint16_t slot = cluster::slot_of(r.key, cluster::SlotScheme::crc16_16384);
@@ -2842,11 +2875,13 @@ struct Server {
                 started = steady_clock::now();
             if (watch)
                 watch->mark('S'); // prior socket service through this turn
+            bool live_stream_busy = false;
             if (reactor) {
                 if (cluster_coord)
                     reconcile_cluster_state();
                 if (repl_transport)
                     drain_repl_inbound();
+                live_stream_busy = pump_active_live_streams();
                 reactor->advance();
                 if (watermark_file)
                     maybe_persist_watermark();
@@ -2932,7 +2967,7 @@ struct Server {
             do {
                 bool spin = cfg.poll_us && steady_clock::now() < poll_until;
                 auto timeout = reactor ? reactor->timeout_ms() : 100;
-                int wait = buffered || spin ? 0 : timeout;
+                int wait = buffered || live_stream_busy || spin ? 0 : timeout;
                 if (cfg.adaptive_wake && wait && !inbox->arm())
                     wait = 0;
 #ifdef TOWER_ADMISSION_CLOCK
@@ -2949,7 +2984,7 @@ struct Server {
                 if (!sockets.empty() && events >= 0)
                     poll_end = scratch::stamp();
 #endif
-                if (events || buffered || !spin || (reactor && timeout == 0))
+                if (events || buffered || live_stream_busy || !spin || (reactor && timeout == 0))
                     break;
                 if (cfg.adaptive_wake && inbox->notified())
                     break;

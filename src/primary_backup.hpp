@@ -914,7 +914,7 @@ inline LivePartitionStream export_live_partition(Engine& engine, uint32_t partit
     current.chunk_index = 0;
     current.final_chunk = false;
 
-    engine.visit_committed([&](const Record& r) {
+    engine.visit([&](const Record& r) {
         if (r.deleted || (r.expires && r.expires <= now_ms))
             return;
         if (current.records.size() == max_records_per_chunk) {
@@ -1383,7 +1383,7 @@ inline ImportResult import_live_partition(PartitionReplica& backup, const LivePa
 
     // Tombstone any stale keys present on backup that do not exist in the imported live state.
     std::vector<Record> stale_deletes;
-    db.visit_committed([&](const Record& existing) {
+    db.visit([&](const Record& existing) {
         if (!existing.deleted && imported_keys.find(existing.key) == imported_keys.end())
             stale_deletes.push_back(Record{existing.key, {}, 0, true});
     });

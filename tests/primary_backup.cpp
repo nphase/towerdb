@@ -1038,9 +1038,15 @@ void test_incremental_live_export_cursor() {
         while (e.copying())
             e.maintain(t0 + 51, 64);
 
-        auto c1 = rep.next_live_chunk(cur, t0 + 52, 2);
-        require(!c1.ok && cur.invalidated,
-                "ring reclamation overtaking cursor must cleanly invalidate it");
+        // Index-driven cursor survives ring reclamation without invalidation and exports remaining keys.
+        size_t exported = c0.record_count;
+        while (!cur.finished) {
+            auto cn = rep.next_live_chunk(cur, t0 + 52, 4);
+            require(cn.ok && !cur.invalidated,
+                    "index-driven cursor must survive ring reclamation cleanly");
+            exported += cn.record_count;
+        }
+        require(exported == 40, "index-driven cursor must export all 40 live keys across ring reclamation");
     }
 }
 

@@ -401,19 +401,13 @@ void Engine::visit_committed(const std::function<void(const Record&)>& visitor) 
 }
 
 Engine::LiveScanCursor Engine::begin_live_scan() const {
-    if (!can_visit_committed())
-        throw std::logic_error("live scan requires an idle committed engine");
     LiveScanCursor cur;
-    cur.block = ring ? log.head : 0;
-    cur.left = ring ? log.occupied : active.used;
-    cur.gap = ring ? log.gap : 0;
+    cur.slot_index = 0;
+    cur.total_slots = active.index.slots();
     cur.bank_id = active.id;
-    cur.start_retired = live_scan_retired_pages;
-    cur.scanned_pages = 0;
     cur.start_bank_switches = live_scan_bank_switches;
-    cur.ring_mode = ring;
     cur.active = true;
-    cur.done = (cur.left == 0);
+    cur.done = (cur.total_slots == 0);
     cur.invalidated = false;
     return cur;
 }
@@ -430,96 +424,40 @@ bool Engine::next_live_scan(LiveScanCursor& cur, std::vector<Record>& out, size_
     if (max_records == 0)
         throw std::invalid_argument("max_records must be positive");
 
+    auto invalidate = [&]() {
+        cur.invalidated = true;
+        out.clear();
+        return false;
+    };
+
+    if (cur.bank_id != active.id || live_scan_bank_switches != cur.start_bank_switches ||
+        cur.total_slots != active.index.slots())
+        return invalidate();
+
     auto record_wire_bytes = [](const Record& r) -> size_t {
         return 14 + r.key.size() + r.value.size();
     };
 
     size_t out_bytes = 0;
-    auto drain_buffered = [&]() {
-        while (cur.buffered_pos < cur.buffered.size() && out.size() < max_records) {
-            auto& r = cur.buffered[cur.buffered_pos];
-            if (r.deleted || (r.expires && r.expires <= now_ms)) {
-                ++cur.buffered_pos;
-                continue;
-            }
-            const size_t rbytes = record_wire_bytes(r);
-            if (max_bytes > 0 && !out.empty() && out_bytes + rbytes > max_bytes)
-                return;
-            out.push_back(std::move(r));
-            out_bytes += rbytes;
-            ++cur.buffered_pos;
-        }
-        if (cur.buffered_pos == cur.buffered.size()) {
-            cur.buffered.clear();
-            cur.buffered_pos = 0;
-        }
-    };
-
-    drain_buffered();
-
-    auto invalidate = [&]() {
-        cur.invalidated = true;
-        cur.buffered.clear();
-        cur.buffered_pos = 0;
-        out.clear();
-        return false;
-    };
-
-    while (cur.left > 0 && out.size() < max_records) {
-        if (max_bytes > 0 && !out.empty() && out_bytes >= max_bytes)
+    while (cur.slot_index < cur.total_slots && out.size() < max_records) {
+        const size_t slot = cur.slot_index++;
+        const uint64_t addr = active.index.at(slot);
+        if (addr < 2)
+            continue;
+        Record r = load(active, addr);
+        if (r.deleted || (r.expires && r.expires <= now_ms))
+            continue;
+        const size_t rbytes = record_wire_bytes(r);
+        if (max_bytes > 0 && !out.empty() && out_bytes + rbytes > max_bytes) {
+            cur.slot_index = slot;
             break;
-
-        if (cur.ring_mode != ring || cur.bank_id != active.id)
-            return invalidate();
-        if (ring) {
-            if (live_scan_retired_pages - cur.start_retired > cur.scanned_pages)
-                return invalidate();
-        } else {
-            if (live_scan_bank_switches != cur.start_bank_switches)
-                return invalidate();
         }
-
-        const auto limit = std::min(cur.left, span - cur.gap - cur.block);
-        if (limit == 0)
-            return invalidate();
-
-        const auto pages = walk_extent(io, offset(active) + cur.block, limit,
-                                       [&](const Record& r, size_t pos, View bytes) {
-            const uint64_t address = location(cur.block * page + pos, bytes.size(), r.expires);
-            const auto p_pos = position(address);
-            auto p = active.index.lookup(hash_key(r.key), [p_pos](uint64_t candidate) {
-                return position(candidate) == p_pos;
-            });
-            if (!p.found)
-                return;
-            if (r.deleted || active.index.address(p) != address)
-                throw std::runtime_error("record extent mismatch");
-            if (r.expires && r.expires <= now_ms)
-                return;
-            cur.buffered.push_back(r);
-        });
-
-        cur.left -= pages;
-        cur.block += pages;
-        cur.scanned_pages += pages;
-        if (ring && cur.block == span - cur.gap) {
-            if (cur.left < cur.gap)
-                return invalidate();
-            cur.left -= cur.gap;
-            cur.scanned_pages += cur.gap;
-            cur.block = 0;
-        }
-
-        drain_buffered();
-        if (cur.buffered_pos < cur.buffered.size())
-            break;
+        out.push_back(std::move(r));
+        out_bytes += rbytes;
     }
 
-    if (cur.left == 0 && cur.buffered_pos == cur.buffered.size()) {
-        cur.buffered.clear();
-        cur.buffered_pos = 0;
+    if (cur.slot_index >= cur.total_slots)
         cur.done = true;
-    }
     return true;
 }
 
