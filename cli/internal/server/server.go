@@ -92,6 +92,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/query/profile", s.handleQueryProfile)
 	s.mux.HandleFunc("POST /api/query/export", s.handleQueryExport)
 
+	s.mux.HandleFunc("GET /api/catalog", s.handleCatalog)
+	s.mux.HandleFunc("POST /api/catalog/namespace-policy", s.handleCatalogConfigureNS)
+	s.mux.HandleFunc("POST /api/catalog/record", s.handleCatalogPutRecord)
+	s.mux.HandleFunc("DELETE /api/catalog/record", s.handleCatalogDeleteRecord)
+	s.mux.HandleFunc("POST /api/catalog/record/touch-ttl", s.handleCatalogTouchTTL)
+
 	s.mux.HandleFunc("POST /api/cluster/rebalance", s.handleClusterRebalance)
 	s.mux.HandleFunc("POST /api/cluster/failover", s.handleClusterFailover)
 	s.mux.HandleFunc("POST /api/cluster/drain", s.handleClusterDrain)
@@ -1029,6 +1035,156 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "towerdb-query-"+ts+".csv"))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(csvBytes)
+}
+
+func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
+	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	maxRecs := 250_000
+	if q := r.URL.Query().Get("max_records"); q != "" {
+		if n, err := strconv.Atoi(q); err == nil && n > 0 {
+			maxRecs = n
+		}
+	}
+	cfg, _ := s.currentConfig()
+	snap, cached, err := s.qcache.GetOrScan(cfg, maxRecs, refresh)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cat := query.BuildCatalog(snap, snap.Info, snap.Topology)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"catalog": cat,
+		"scan_ms": snap.ScanMs,
+		"cached":  cached,
+	})
+}
+
+func (s *Server) handleCatalogConfigureNS(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name            string `json:"name"`
+		Durability      string `json:"durability"`
+		FlushIntervalMs uint64 `json:"flush_interval_ms"`
+		DefaultTTLMs    uint64 `json:"default_ttl_ms"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg, _ := s.currentConfig()
+	reply, err := tower.ClusterConfigureNamespace(cfg, req.Name, req.Durability, req.FlushIntervalMs, req.DefaultTTLMs)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.qcache.Invalidate()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"name":  req.Name,
+		"reply": reply,
+	})
+}
+
+func (s *Server) handleCatalogPutRecord(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Key     string `json:"key"`
+		Value   string `json:"value"`
+		TTLSec  *int64 `json:"ttl_sec"`
+		KeepTTL bool   `json:"keep_ttl"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Key == "" {
+		writeError(w, http.StatusBadRequest, "key is required")
+		return
+	}
+	args := []string{"SET", req.Key, req.Value}
+	if req.KeepTTL {
+		args = append(args, "KEEPTTL")
+	} else if req.TTLSec != nil && *req.TTLSec > 0 {
+		args = append(args, "EX", strconv.FormatInt(*req.TTLSec, 10))
+	}
+	cfg, _ := s.currentConfig()
+	cfg.ClusterRouting = true
+	res, err := resp.DoRouted(cfg, args...)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if res.Value.IsError() {
+		writeError(w, http.StatusBadRequest, res.Value.Str)
+		return
+	}
+	s.qcache.Invalidate()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"reply":      res.Value.PlainString(),
+		"latency_ms": res.LatencyMs,
+		"redirected": res.Redirected,
+		"redirect":   res.Redirect,
+	})
+}
+
+func (s *Server) handleCatalogDeleteRecord(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Key string `json:"key"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Key == "" {
+		writeError(w, http.StatusBadRequest, "key is required")
+		return
+	}
+	cfg, _ := s.currentConfig()
+	cfg.ClusterRouting = true
+	res, err := resp.DoRouted(cfg, "DEL", req.Key)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if res.Value.IsError() {
+		writeError(w, http.StatusBadRequest, res.Value.Str)
+		return
+	}
+	s.qcache.Invalidate()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"deleted": res.Value.Int,
+	})
+}
+
+func (s *Server) handleCatalogTouchTTL(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Key    string `json:"key"`
+		TTLSec int64  `json:"ttl_sec"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Key == "" || req.TTLSec <= 0 {
+		writeError(w, http.StatusBadRequest, "key and positive ttl_sec are required")
+		return
+	}
+	cfg, _ := s.currentConfig()
+	cfg.ClusterRouting = true
+	res, err := resp.DoRouted(cfg, "TOUCHTTL", req.Key, "EX", strconv.FormatInt(req.TTLSec, 10))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if res.Value.IsError() {
+		writeError(w, http.StatusBadRequest, res.Value.Str)
+		return
+	}
+	s.qcache.Invalidate()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"updated": res.Value.Int,
+	})
 }
 
 func decodeJSON(r *http.Request, dst any) error {

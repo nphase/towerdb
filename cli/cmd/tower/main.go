@@ -140,6 +140,21 @@ func run(argv []string) error {
 			return err
 		}
 		return runQuery(cfg, opts.jsonOutput, args)
+	case "namespaces", "ns":
+		cfg, _, err := resolveConfig(opts)
+		if err != nil {
+			return err
+		}
+		return runQuery(cfg, opts.jsonOutput, []string{"SHOW NAMESPACES"})
+	case "describe", "desc":
+		if len(args) != 1 {
+			return errors.New("usage: tower describe <namespace>")
+		}
+		cfg, _, err := resolveConfig(opts)
+		if err != nil {
+			return err
+		}
+		return runQuery(cfg, opts.jsonOutput, []string{"DESCRIBE " + args[0]})
 	case "backup":
 		if len(args) != 1 {
 			return errors.New("usage: tower backup <OUT_FILE>")
@@ -944,6 +959,27 @@ func runCluster(cfg resp.Config, jsonOut bool, args []string) error {
 		fmt.Printf("migrate-slots src_part=%d dst_part=%d slots=%d-%d frames=%d imported=%d pruned=%d\n",
 			res.SrcPartition, res.DstPartition, res.SlotLo, res.SlotHi, res.Frames, res.Imported, res.Pruned)
 		return nil
+	case "configure-ns":
+		if len(rest) != 4 {
+			return errors.New("usage: tower cluster configure-ns <NAME> <durable|periodic|async> <FLUSH_MS> <DEFAULT_TTL_MS>")
+		}
+		flushMs, err := strconv.ParseUint(rest[2], 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid FLUSH_MS: %s", rest[2])
+		}
+		ttlMs, err := strconv.ParseUint(rest[3], 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid DEFAULT_TTL_MS: %s", rest[3])
+		}
+		reply, err := tower.ClusterConfigureNamespace(cfg, rest[0], rest[1], flushMs, ttlMs)
+		if err != nil {
+			return err
+		}
+		if jsonOut {
+			return printJSON(map[string]any{"ok": true, "name": rest[0], "durability": rest[1], "flush_interval_ms": flushMs, "default_ttl_ms": ttlMs, "reply": reply})
+		}
+		fmt.Printf("configure-ns name=%s durability=%s flush_ms=%d default_ttl_ms=%d reply=%s\n", rest[0], rest[1], flushMs, ttlMs, reply)
+		return nil
 	default:
 		return fmt.Errorf("unknown cluster subcommand %q", sub)
 	}
@@ -1293,7 +1329,9 @@ Subcommands:
   info [--watch [sec]] [--section NAME] [--raw]
                            Show structured server, storage, namespace, reactor, and cluster telemetry
   query "<SQL>" [--csv] [--profile] [--max-records N]
-                           Run SQL-like TowerQL queries (SELECT/WHERE/GROUP BY/ORDER BY/JSON $.path) across live records
+                           Run SQL-like TowerQL queries (SELECT/SHOW/DESCRIBE/WHERE/GROUP BY/JSON $.path) across live records
+  namespaces               List all configured & live namespaces (alias for SHOW NAMESPACES)
+  describe <namespace>     Inspect inferred JSON field schema & stats for a namespace (alias for DESCRIBE)
   config [pattern]         Run CONFIG GET <pattern>
   cluster <subcommand>     Cluster topology & admin:
                              status | info | nodes | slots | keyslot <key>

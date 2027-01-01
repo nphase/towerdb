@@ -374,6 +374,32 @@ func ClusterSplit(cfg resp.Config, srcPID uint32, splitSlot *uint32) (string, er
 	return val.PlainString(), nil
 }
 
+// ClusterConfigureNamespace creates or updates a Group 0 namespace policy via G0.CONFIGURE_NS.
+func ClusterConfigureNamespace(cfg resp.Config, name, durability string, flushIntervalMs, defaultTTLMs uint64) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("namespace name is required")
+	}
+	dur := strings.ToLower(strings.TrimSpace(durability))
+	if dur != "durable" && dur != "periodic" && dur != "async" {
+		return "", fmt.Errorf("invalid durability %q (must be durable, periodic, or async)", durability)
+	}
+	val, err := CallG0(cfg,
+		"G0.CONFIGURE_NS",
+		name,
+		dur,
+		strconv.FormatUint(flushIntervalMs, 10),
+		strconv.FormatUint(defaultTTLMs, 10),
+	)
+	if err != nil {
+		return "", err
+	}
+	if val.IsError() {
+		return "", fmt.Errorf("G0.CONFIGURE_NS failed: %s", val.Str)
+	}
+	return val.PlainString(), nil
+}
+
 // DrainMove describes one partition moved during ClusterDrain.
 type DrainMove struct {
 	PartitionID uint32 `json:"partition_id"`

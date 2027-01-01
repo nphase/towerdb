@@ -104,3 +104,33 @@ func TestCRC16SlotWithHashTag(t *testing.T) {
 		t.Fatalf("CRC16Slot('123456789') = %d, want %d", got, 0x31C3&16383)
 	}
 }
+
+func TestCatalogAndMetadataQueries(t *testing.T) {
+	snap := sampleSnapshot()
+	cat := BuildCatalog(snap, nil, nil)
+	if cat.Database.Name != "db0" || cat.Database.Keys != 6 || len(cat.Namespaces) != 3 {
+		t.Fatalf("unexpected catalog: %+v", cat)
+	}
+
+	// SHOW DATABASES
+	dbRes, err := Execute("SHOW DATABASES", snap, false, false)
+	if err != nil || dbRes.ReturnedRows != 1 || dbRes.Rows[0][0] != "db0" {
+		t.Fatalf("SHOW DATABASES failed: res=%+v err=%v", dbRes, err)
+	}
+
+	// SHOW NAMESPACES / SHOW TABLES
+	nsRes, err := Execute("SHOW NAMESPACES", snap, false, false)
+	if err != nil || nsRes.ReturnedRows != 3 {
+		t.Fatalf("SHOW NAMESPACES failed: res=%+v err=%v", nsRes, err)
+	}
+	tblRes, err := Execute("SHOW TABLES", snap, false, false)
+	if err != nil || tblRes.ReturnedRows != 3 {
+		t.Fatalf("SHOW TABLES failed: res=%+v err=%v", tblRes, err)
+	}
+
+	// DESCRIBE profiles
+	descRes, err := Execute("DESCRIBE profiles", snap, false, false)
+	if err != nil || descRes.ReturnedRows < 6 {
+		t.Fatalf("DESCRIBE profiles failed: res=%+v err=%v", descRes, err)
+	}
+}

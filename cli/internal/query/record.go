@@ -398,6 +398,8 @@ type Snapshot struct {
 	ScannedAt    time.Time
 	ScanMs       float64
 	Profile      DatasetProfile
+	Info         *tower.InfoSnapshot
+	Topology     *tower.G0Topology
 }
 
 // SnapshotCache caches recent live scans so rapid UI filtering & re-charting are instant.
@@ -416,6 +418,13 @@ func NewSnapshotCache(ttl time.Duration) *SnapshotCache {
 		ttl:     ttl,
 		entries: make(map[string]*Snapshot),
 	}
+}
+
+// Invalidate clears all cached snapshots (called after writes or policy changes).
+func (c *SnapshotCache) Invalidate() {
+	c.mu.Lock()
+	c.entries = make(map[string]*Snapshot)
+	c.mu.Unlock()
 }
 
 // GetOrScan returns a fresh or cached Snapshot of live records from TowerDB.
@@ -579,6 +588,7 @@ func ScanLive(cfg resp.Config, maxRecords int) (*Snapshot, error) {
 	scannedAt := time.Now()
 	profile := BuildProfile(all, nodesQueried, truncated, scannedAt.UnixMilli())
 
+	infoCopy := info
 	return &Snapshot{
 		Endpoint:     cfg.Address(),
 		Records:      all,
@@ -587,6 +597,8 @@ func ScanLive(cfg resp.Config, maxRecords int) (*Snapshot, error) {
 		ScannedAt:    scannedAt,
 		ScanMs:       elapsedMs,
 		Profile:      profile,
+		Info:         &infoCopy,
+		Topology:     topo,
 	}, nil
 }
 

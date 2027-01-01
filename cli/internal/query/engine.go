@@ -46,8 +46,11 @@ type Result struct {
 
 var starColumns = []string{"key", "namespace", "value_type", "value", "bytes", "ttl_sec", "slot", "partition", "node"}
 
-// Execute parses and runs a TowerQL query against a Snapshot.
+// Execute parses and runs a TowerQL query (SELECT / SHOW / DESCRIBE) against a Snapshot.
 func Execute(sql string, snap *Snapshot, cached bool, includeProfile bool) (*Result, error) {
+	if metaRes, handled, err := TryExecuteMetadata(sql, snap, snap.Info, snap.Topology, cached, includeProfile); handled {
+		return metaRes, err
+	}
 	start := time.Now()
 	q, err := Parse(sql)
 	if err != nil {

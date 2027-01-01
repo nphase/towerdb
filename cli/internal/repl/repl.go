@@ -96,8 +96,10 @@ func Run(opts Options) error {
 			continue
 		}
 
-		// Direct TowerQL SELECT execution inside REPL
-		if len(line) >= 7 && strings.EqualFold(line[:7], "SELECT ") {
+		// Direct TowerQL SELECT / SHOW / DESCRIBE execution inside REPL
+		upperLine := strings.ToUpper(line)
+		if strings.HasPrefix(upperLine, "SELECT ") || strings.HasPrefix(upperLine, "SHOW ") ||
+			strings.HasPrefix(upperLine, "DESCRIBE ") || strings.HasPrefix(upperLine, "DESC ") {
 			runREPLQuery(line, cfg, jsonMode, opts.Out, opts.ErrOut)
 			continue
 		}

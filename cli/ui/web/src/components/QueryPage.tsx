@@ -18,6 +18,8 @@ import { DistributionBarCard, ResultVisualizer, type ChartKind } from './QueryCh
 
 interface QueryPageProps {
   endpoint: string
+  initialSQL?: string | null
+  onInitialSQLConsumed?: () => void
 }
 
 type ViewMode = 'split' | 'chart' | 'table' | 'overview'
@@ -40,7 +42,11 @@ function escapeSQL(s: string): string {
   return s.replace(/'/g, "''")
 }
 
-export const QueryPage: React.FC<QueryPageProps> = ({ endpoint }) => {
+export const QueryPage: React.FC<QueryPageProps> = ({
+  endpoint,
+  initialSQL,
+  onInitialSQLConsumed,
+}) => {
   const [sql, setSql] = useState(
     'SELECT namespace, COUNT(*) AS keys, SUM(bytes) AS total_bytes, AVG(bytes) AS avg_bytes, P95(bytes) AS p95_bytes FROM * GROUP BY namespace ORDER BY keys DESC',
   )
@@ -103,7 +109,17 @@ export const QueryPage: React.FC<QueryPageProps> = ({ endpoint }) => {
   )
 
   useEffect(() => {
-    runQuery(sql, false)
+    if (initialSQL) {
+      setSql(initialSQL)
+      runQuery(initialSQL, false)
+      onInitialSQLConsumed?.()
+    }
+  }, [initialSQL, onInitialSQLConsumed, runQuery])
+
+  useEffect(() => {
+    if (!initialSQL) {
+      runQuery(sql, false)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endpoint])
 
@@ -139,6 +155,18 @@ export const QueryPage: React.FC<QueryPageProps> = ({ endpoint }) => {
 
   const presets = useMemo(() => {
     const list = [
+      {
+        label: 'SHOW NAMESPACES (Catalog)',
+        sql: 'SHOW NAMESPACES',
+      },
+      {
+        label: 'SHOW DATABASES',
+        sql: 'SHOW DATABASES',
+      },
+      {
+        label: 'SHOW PARTITIONS',
+        sql: 'SHOW PARTITIONS',
+      },
       {
         label: 'Keys & Bytes by Namespace',
         sql: 'SELECT namespace, COUNT(*) AS keys, SUM(bytes) AS total_bytes, AVG(bytes) AS avg_bytes, P95(bytes) AS p95_bytes FROM * GROUP BY namespace ORDER BY keys DESC',

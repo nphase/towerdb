@@ -1,4 +1,5 @@
 import type {
+  Catalog,
   CommandSpec,
   ConnectionInfo,
   DatasetProfile,
@@ -178,4 +179,38 @@ export const api = {
     const match = disp.match(/filename="([^"]+)"/)
     return { blob, filename: match ? match[1] : `towerdb-query.${format}` }
   },
+
+  catalog: (refresh = false) =>
+    reqJSON<{ catalog: Catalog; scan_ms: number; cached: boolean }>(
+      `/api/catalog?refresh=${refresh ? '1' : '0'}`,
+    ),
+
+  configureNamespacePolicy: (body: {
+    name: string
+    durability: string
+    flush_interval_ms: number
+    default_ttl_ms: number
+  }) =>
+    reqJSON<{ ok: boolean; name: string; reply: string }>('/api/catalog/namespace-policy', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  putRecord: (body: { key: string; value: string; ttl_sec?: number; keep_ttl?: boolean }) =>
+    reqJSON<{ ok: boolean; reply: string; latency_ms: number }>('/api/catalog/record', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  deleteRecord: (key: string) =>
+    reqJSON<{ ok: boolean; deleted: number }>('/api/catalog/record', {
+      method: 'DELETE',
+      body: JSON.stringify({ key }),
+    }),
+
+  touchRecordTTL: (key: string, ttl_sec: number) =>
+    reqJSON<{ ok: boolean; updated: number }>('/api/catalog/record/touch-ttl', {
+      method: 'POST',
+      body: JSON.stringify({ key, ttl_sec }),
+    }),
 }

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   BarChart3,
+  Database,
   Network,
   Pause,
   Play,
@@ -10,6 +11,7 @@ import {
   Terminal,
 } from 'lucide-react'
 import { api } from './api'
+import { CatalogPage } from './components/CatalogPage'
 import { ClusterPage } from './components/ClusterPage'
 import { ConsolePage } from './components/ConsolePage'
 import { MaintenancePage } from './components/MaintenancePage'
@@ -17,12 +19,13 @@ import { OverviewPage } from './components/OverviewPage'
 import { QueryPage } from './components/QueryPage'
 import type { PublicProfile, SnapshotPayload, TelemetryPoint } from './types'
 
-type Page = 'overview' | 'cluster' | 'query' | 'console' | 'maintenance'
+type Page = 'overview' | 'cluster' | 'catalog' | 'query' | 'console' | 'maintenance'
 
 const MAX_HISTORY = 60
 
 export const App: React.FC = () => {
   const [page, setPage] = useState<Page>('overview')
+  const [pendingQuerySQL, setPendingQuerySQL] = useState<string | null>(null)
   const [snapshot, setSnapshot] = useState<SnapshotPayload | null>(null)
   const [history, setHistory] = useState<TelemetryPoint[]>([])
   const [profiles, setProfiles] = useState<PublicProfile[]>([])
@@ -183,6 +186,13 @@ export const App: React.FC = () => {
             <span className="nav-label">Cluster Topology</span>
           </button>
           <button
+            className={`nav-item ${page === 'catalog' ? 'active' : ''}`}
+            onClick={() => setPage('catalog')}
+          >
+            <Database size={17} />
+            <span className="nav-label">Catalog &amp; Schemas</span>
+          </button>
+          <button
             className={`nav-item ${page === 'query' ? 'active' : ''}`}
             onClick={() => setPage('query')}
           >
@@ -295,7 +305,23 @@ export const App: React.FC = () => {
       <main className="main-scroll">
         {page === 'overview' && <OverviewPage snapshot={snapshot} history={history} />}
         {page === 'cluster' && <ClusterPage snapshot={snapshot} onRefresh={fetchOnce} />}
-        {page === 'query' && <QueryPage endpoint={snapshot?.endpoint ?? '127.0.0.1:6380'} />}
+        {page === 'catalog' && (
+          <CatalogPage
+            endpoint={snapshot?.endpoint ?? '127.0.0.1:6380'}
+            clusterEnabled={Boolean(snapshot?.info?.cluster_enabled)}
+            onOpenQuery={(sql) => {
+              setPendingQuerySQL(sql)
+              setPage('query')
+            }}
+          />
+        )}
+        {page === 'query' && (
+          <QueryPage
+            endpoint={snapshot?.endpoint ?? '127.0.0.1:6380'}
+            initialSQL={pendingQuerySQL}
+            onInitialSQLConsumed={() => setPendingQuerySQL(null)}
+          />
+        )}
         {page === 'console' && (
           <ConsolePage
             endpoint={snapshot?.endpoint ?? '127.0.0.1:6380'}

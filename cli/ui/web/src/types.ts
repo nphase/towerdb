@@ -258,3 +258,50 @@ export interface QueryResult {
   suggested_chart: ChartSuggestion
   profile?: DatasetProfile
 }
+
+export interface FieldSchema {
+  path: string
+  types: string[]
+  count: number
+  presence_pct: number
+  distinct_count: number
+  sample_values: string[]
+  min_num?: number
+  max_num?: number
+}
+
+export interface NamespaceSummary {
+  name: string
+  configured: boolean
+  durability?: string
+  flush_interval_ms: number
+  default_ttl_ms: number
+  keys: number
+  bytes: number
+  avg_bytes: number
+  expiring_keys: number
+  persistent_keys: number
+  value_types: BucketCount[]
+  fields: FieldSchema[]
+}
+
+export interface DatabaseSummary {
+  name: string
+  index: number
+  mode: string
+  durability: string
+  keys: number
+  bytes: number
+  namespace_count: number
+  shards: number
+  partitions: number
+  nodes: number
+}
+
+export interface Catalog {
+  database: DatabaseSummary
+  namespaces: NamespaceSummary[]
+  nodes_queried: string[]
+  scanned_at_ms: number
+  truncated: boolean
+}

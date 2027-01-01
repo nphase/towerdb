@@ -348,6 +348,40 @@ func TestClusterModeRoutingAndAdminIntegration(t *testing.T) {
 		t.Fatalf("expected 12 deduplicated keys scanned across >=2 primaries, got scanned=%d nodes=%v", cqRes.TotalScanned, cqRes.NodesQueried)
 	}
 
+	// Test G0.CONFIGURE_NS + /api/catalog + /api/catalog/record CRUD
+	nsBody, _ := json.Marshal(map[string]any{
+		"name":              "adtech",
+		"durability":        "periodic",
+		"flush_interval_ms": 10,
+		"default_ttl_ms":    86400000,
+	})
+	nsResp, err := http.Post(ts.URL+"/api/catalog/namespace-policy", "application/json", bytes.NewReader(nsBody))
+	if err != nil || nsResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/catalog/namespace-policy failed: err=%v status=%v", err, nsResp)
+	}
+	_ = nsResp.Body.Close()
+
+	catResp, err := http.Get(ts.URL + "/api/catalog?refresh=1")
+	if err != nil || catResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/catalog failed: err=%v", err)
+	}
+	defer catResp.Body.Close()
+	var catOut struct {
+		Catalog query.Catalog `json:"catalog"`
+	}
+	if err := json.NewDecoder(catResp.Body).Decode(&catOut); err != nil {
+		t.Fatalf("decode /api/catalog: %v", err)
+	}
+	foundConfigured := false
+	for _, ns := range catOut.Catalog.Namespaces {
+		if ns.Name == "adtech" && ns.Configured && ns.Durability == "periodic" {
+			foundConfigured = true
+		}
+	}
+	if !foundConfigured {
+		t.Fatalf("expected configured 'adtech' namespace in catalog: %+v", catOut.Catalog.Namespaces)
+	}
+
 	p0 := topo.Partitions[0]
 	newPrimary := tower.PickDrainTarget(topo, p0, p0.PrimaryNode)
 	if newPrimary == 0 {
