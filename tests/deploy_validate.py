@@ -106,6 +106,7 @@ def validate_dockerfile() -> None:
     for binary in (
         "/usr/local/bin/towerd",
         "/usr/local/bin/towerctl",
+        "/usr/local/bin/tower",
         "/usr/local/bin/metrics_exporter.py",
     ):
         assert binary in df, f"Dockerfile missing runtime binary {binary}"
@@ -120,7 +121,7 @@ def validate_dockerfile() -> None:
     exposed_ports: Set[str] = set()
     for line in expose_lines:
         exposed_ports.update(line.split())
-    for port in ("6380", "16380", "17001", "9121"):
+    for port in ("6380", "16380", "17001", "9121", "8080"):
         assert port in exposed_ports, f"Dockerfile missing EXPOSE {port}"
 
     assert re.search(r"(?m)^HEALTHCHECK\b", df), "Dockerfile missing HEALTHCHECK"
@@ -191,6 +192,7 @@ def validate_docker_compose() -> None:
         "towerdb-3",
         "towerdb-4",
         "towerdb-exporter",
+        "towerdb-studio",
         "prometheus",
         "grafana",
     )

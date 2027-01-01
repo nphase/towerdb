@@ -239,6 +239,40 @@ services:
       - towerdb-net
     restart: unless-stopped
 
+  towerdb-studio:
+    image: towerdb:latest
+    container_name: towerdb-studio
+    depends_on:
+      - towerdb-1
+      - towerdb-2
+      - towerdb-3
+      - towerdb-4
+    entrypoint:
+      - "/usr/local/bin/tower"
+    command:
+      - "--host"
+      - "towerdb-1"
+      - "--port"
+      - "6380"
+      - "--cluster"
+      - "ui"
+      - "--listen"
+      - "0.0.0.0:8080"
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test:
+        - "CMD"
+        - "python3"
+        - "-c"
+        - "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=2).status == 200"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    networks:
+      - towerdb-net
+    restart: unless-stopped
+
   prometheus:
     image: prom/prometheus:v2.54.1
     container_name: towerdb-prometheus

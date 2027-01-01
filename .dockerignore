@@ -15,3 +15,5 @@ TODO.md
 *.db
 *.wm.*
 *.log
+cli/ui/web/node_modules/
+cli/ui/web/*.tsbuildinfo

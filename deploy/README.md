@@ -10,10 +10,11 @@ Turnkey packaging, orchestration, and observability manifests for `towerd --clus
 | `16380` | TCP / mTLS | Primary-backup replication mesh |
 | `17001` | TCP | Group 0 `libraft` consensus |
 | `9121` | HTTP | Prometheus `/metrics` exporter (`metrics_exporter.py`) |
+| `8080` | HTTP | TowerDB Studio Web UI (`tower ui`) |
 
-## 1. Docker Compose (4-Node Cluster + Prometheus + Grafana)
+## 1. Docker Compose (4-Node Cluster + Studio UI + Prometheus + Grafana)
 
-Starts 3 `libraft` Group 0 voters (`towerdb-1`..`3`), 1 data-only node (`towerdb-4`), `towerdb-exporter`, Prometheus (`:9090`), and Grafana (`:3000`, `admin`/`admin`) with `deploy/grafana-dashboard.json` auto-provisioned.
+Starts 3 `libraft` Group 0 voters (`towerdb-1`..`3`), 1 data-only node (`towerdb-4`), `towerdb-studio` (`http://127.0.0.1:8080`), `towerdb-exporter`, Prometheus (`:9090`), and Grafana (`:3000`, `admin`/`admin`) with `deploy/grafana-dashboard.json` auto-provisioned.
 
 ```bash
 docker compose -f deploy/docker-compose.cluster.yml up --build -d
@@ -22,7 +23,8 @@ docker compose -f deploy/docker-compose.cluster.yml up --build -d
 Verify cluster health:
 
 ```bash
-docker exec towerdb-1 /usr/local/bin/towerctl --host 127.0.0.1 --port 6380 cluster info
+docker exec towerdb-1 /usr/local/bin/tower -p 6380 cluster status
+docker exec towerdb-1 /usr/local/bin/tower -p 6380 namespaces
 curl -s http://127.0.0.1:9121/metrics | head -n 30
 ```
 

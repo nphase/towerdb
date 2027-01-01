@@ -90,3 +90,44 @@ jobs:
         run: |
           ctest --test-dir build-release --output-on-failure \
             -R "^(cluster_topology|primary_backup|reactor_repl|repl_transport_test|fuzz_smoke|towerd_repl|towerd_cluster|graceful_handoff|ops_ctl|chaos_linearizability)$"
+
+  tower-cli:
+    name: Unified CLI & Studio Web UI (Go + React)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: cli/ui/web/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Install C++ build deps for live towerd integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libssl-dev liburing-dev
+
+      - name: Build towerd
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTOWER_ARCHIVE_TESTS=OFF
+          cmake --build build -j"$(nproc)" --target towerd
+
+      - name: Build Studio React SPA
+        run: |
+          npm --prefix cli/ui/web ci
+          npm --prefix cli/ui/web run build
+
+      - name: Test & build Go tower binary
+        run: |
+          cd cli
+          go test -v ./...
+          go build -o ../build/tower ./cmd/tower
+          ../build/tower version
