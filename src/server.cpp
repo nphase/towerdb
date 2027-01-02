@@ -177,6 +177,7 @@ struct Server {
     static constexpr size_t kLiveStreamMaxChunkBytes = 256ULL * 1024;
     std::map<int, OutboundLiveStream> outbound_live_streams;
     std::map<int, uint64_t> last_live_export_ms;
+    std::map<int, uint64_t> last_delta_catchup_ms;
 
     void pump_live_stream(int peer_id, uint64_t now) {
         auto it = outbound_live_streams.find(peer_id);
@@ -642,12 +643,16 @@ struct Server {
                         repl_force_live_catchup = true;
                     }
                     if (res.status == repl::ApplyStatus::out_of_order_lsn && ev.from_node > 0) {
-                        const auto* rep = reactor->repl_replica();
-                        if (rep) {
-                            const uint64_t after_lsn =
-                                repl_force_live_catchup ? 0 : rep->last_lsn();
-                            repl_transport->send_catchup_req(ev.from_node, ev.partition_id,
-                                                             rep->current_epoch(), after_lsn);
+                        const uint64_t now = now_ms();
+                        if (last_catchup_req_ms == 0 || now >= last_catchup_req_ms + 200) {
+                            last_catchup_req_ms = now;
+                            const auto* rep = reactor->repl_replica();
+                            if (rep) {
+                                const uint64_t after_lsn =
+                                    repl_force_live_catchup ? 0 : rep->last_lsn();
+                                repl_transport->send_catchup_req(ev.from_node, ev.partition_id,
+                                                                 rep->current_epoch(), after_lsn);
+                            }
                         }
                     }
                 }
@@ -698,8 +703,15 @@ struct Server {
                             repl::Ack{cfg.repl_node_id, rep->current_epoch(), rep->last_lsn(), true,
                                       active_partition_id()});
                     } else {
-                        for (const auto& frame : slice.frames)
-                            repl_transport->send_batch_to(ev.from_node, frame);
+                        const uint64_t now = now_ms();
+                        auto& last = last_delta_catchup_ms[ev.from_node];
+                        if (last != 0 && now < last + 150)
+                            break;
+                        last = now;
+                        constexpr size_t kMaxDeltaCatchupBurst = 64;
+                        const size_t n = std::min(slice.frames.size(), kMaxDeltaCatchupBurst);
+                        for (size_t i = 0; i < n; ++i)
+                            repl_transport->send_batch_to(ev.from_node, slice.frames[i]);
                     }
                 } else {
                     if (!engine->can_visit_committed())
