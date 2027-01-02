@@ -198,10 +198,14 @@ inline std::string encode_repl_live_ack(uint32_t partition_id, uint64_t epoch,
 // Per-owner lock-free-friendly inbox connecting the ReplTransport I/O thread
 // directly to a pinned BasicReactor owner thread (wakes owner via pipe fd).
 struct ReplOwnerQueue {
+    static constexpr size_t kMaxEvents = 4096;
+    static constexpr size_t kMaxBytes = 64ULL << 20; // 64 MiB hard cap per shard queue
     std::mutex mu;
     int wake_fd = -1;
     std::deque<ReplInboundEvent> events;
+    size_t queued_bytes = 0;
     std::atomic<bool> has_work{false};
+    std::atomic<uint64_t> dropped{0};
 
     void set_wake_fd(int fd) {
         std::lock_guard lock(mu);
@@ -212,6 +216,12 @@ struct ReplOwnerQueue {
         int fd = -1;
         {
             std::lock_guard lock(mu);
+            const size_t ev_bytes = ev.payload.size() + sizeof(ReplInboundEvent);
+            if (events.size() >= kMaxEvents || queued_bytes + ev_bytes > kMaxBytes) {
+                dropped.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            queued_bytes += ev_bytes;
             events.push_back(std::move(ev));
             has_work.store(true, std::memory_order_release);
             fd = wake_fd;
@@ -228,6 +238,8 @@ struct ReplOwnerQueue {
         std::lock_guard lock(mu);
         size_t n = 0;
         while (!events.empty() && n < max_items) {
+            const size_t ev_bytes = events.front().payload.size() + sizeof(ReplInboundEvent);
+            queued_bytes = (queued_bytes >= ev_bytes) ? (queued_bytes - ev_bytes) : 0;
             out.push_back(std::move(events.front()));
             events.pop_front();
             ++n;
@@ -284,11 +296,14 @@ class ReplTransport {
     };
 
     struct IoWorker {
+        static constexpr size_t kMaxOutboxMsgs = 4096;
+        static constexpr size_t kMaxOutboxBytes = 64ULL << 20; // 64 MiB hard cap per I/O worker
         size_t index = 0;
         int wakeup[2]{-1, -1};
         std::atomic<bool> wake_pending{false};
         std::mutex out_mu;
         std::deque<OutboundMsg> outbox;
+        size_t outbox_bytes = 0;
         std::atomic<bool> out_has_work{false};
         std::mutex accept_mu;
         std::deque<int> accepted_fds;
@@ -341,26 +356,41 @@ class ReplTransport {
     }
 
     void enqueue_out(int target_node, std::string wire) {
+        const size_t msg_bytes = wire.size() + sizeof(OutboundMsg);
         if (target_node == 0) {
             for (size_t i = 0; i < io_workers_.size(); ++i) {
                 auto& w = *io_workers_[i];
+                bool pushed = false;
                 {
                     std::lock_guard lock(w.out_mu);
-                    w.outbox.push_back(OutboundMsg{
-                        0, (i + 1 == io_workers_.size()) ? std::move(wire) : wire});
-                    w.out_has_work.store(true, std::memory_order_release);
+                    if (w.outbox.size() < IoWorker::kMaxOutboxMsgs &&
+                        w.outbox_bytes + msg_bytes <= IoWorker::kMaxOutboxBytes) {
+                        w.outbox_bytes += msg_bytes;
+                        w.outbox.push_back(OutboundMsg{
+                            0, (i + 1 == io_workers_.size()) ? std::move(wire) : wire});
+                        w.out_has_work.store(true, std::memory_order_release);
+                        pushed = true;
+                    }
                 }
-                w.wake();
+                if (pushed)
+                    w.wake();
             }
             return;
         }
         auto& w = *io_workers_[worker_for_peer(target_node)];
+        bool pushed = false;
         {
             std::lock_guard lock(w.out_mu);
-            w.outbox.push_back(OutboundMsg{target_node, std::move(wire)});
-            w.out_has_work.store(true, std::memory_order_release);
+            if (w.outbox.size() < IoWorker::kMaxOutboxMsgs &&
+                w.outbox_bytes + msg_bytes <= IoWorker::kMaxOutboxBytes) {
+                w.outbox_bytes += msg_bytes;
+                w.outbox.push_back(OutboundMsg{target_node, std::move(wire)});
+                w.out_has_work.store(true, std::memory_order_release);
+                pushed = true;
+            }
         }
-        w.wake();
+        if (pushed)
+            w.wake();
     }
 
     static void set_nb_nodelay(int fd) {
@@ -862,6 +892,7 @@ class ReplTransport {
                 {
                     std::lock_guard lock(worker.out_mu);
                     batch.swap(worker.outbox);
+                    worker.outbox_bytes = 0;
                     worker.out_has_work.store(false, std::memory_order_release);
                 }
                 for (auto& msg : batch) {

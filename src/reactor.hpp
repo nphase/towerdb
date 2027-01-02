@@ -2032,6 +2032,14 @@ template <class Clock> class BasicReactor {
         }
     }
 
+    // Drain in-flight turn writes, async commits, and cleaner copies before direct Engine import.
+    void drain_for_live_import() {
+        flush_turn_durable();
+        drain();
+        while (copy_pending)
+            progress();
+    }
+
     // Zero-hop backup apply on the owning reactor thread.
     repl::ApplyResult apply_repl_batch(View encoded_frame, bool defer_commit = false) {
         if (!repl_state_)

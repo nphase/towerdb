@@ -139,13 +139,24 @@ struct Server {
     uint64_t persisted_wm_lsn = 0;
     uint64_t last_wm_save_ms = 0;
     struct LiveImportState {
+        static constexpr size_t kMaxImportBytes = 256ULL << 20; // 256 MiB hard cap
         bool active = false;
         bool ready_to_apply = false;
         uint32_t partition_id = 0;
         int from_node = 0;
         uint64_t epoch = 0;
         uint64_t base_lsn = 0;
+        uint64_t last_chunk_ms = 0;
+        size_t total_bytes = 0;
         std::vector<std::string> chunks;
+
+        void reset() {
+            active = false;
+            ready_to_apply = false;
+            total_bytes = 0;
+            chunks.clear();
+            chunks.shrink_to_fit();
+        }
     };
     LiveImportState live_import;
     struct OutboundLiveStream {
@@ -239,7 +250,8 @@ struct Server {
                 }
             }
         }
-        if (live_import.ready_to_apply && engine && engine->can_visit_committed()) {
+        if (live_import.ready_to_apply && reactor && engine) {
+            reactor->drain_for_live_import();
             live_import.ready_to_apply = false;
             live_import.active = false;
             repl::LivePartitionStream stream;
@@ -248,8 +260,8 @@ struct Server {
             stream.base_lsn = live_import.base_lsn;
             stream.encoded_chunks = std::move(live_import.chunks);
             const int from_node = live_import.from_node;
-            live_import.chunks.clear();
-            if (auto* rep = reactor ? reactor->repl_replica() : nullptr) {
+            live_import.reset();
+            if (auto* rep = reactor->repl_replica()) {
                 auto res = repl::import_live_partition(*rep, stream, stream.epoch, now_ms());
                 if (res.ok() && res.ack) {
                     maybe_persist_watermark();
@@ -573,7 +585,11 @@ struct Server {
                 std::find(p.isr.begin(), p.isr.end(), cfg.repl_node_id) != p.isr.end();
             if (in_replicas && (repl_catchup_needed || !in_isr) && p.primary_node > 0 &&
                 p.primary_node != cfg.repl_node_id && repl_transport) {
-                if (last_catchup_req_ms == 0 || now >= last_catchup_req_ms + 200) {
+                // Don't spam catchup_req while a TWRLIVE1 import is actively receiving chunks.
+                const bool import_in_progress =
+                    live_import.active && now < live_import.last_chunk_ms + 5000;
+                if (!import_in_progress &&
+                    (last_catchup_req_ms == 0 || now >= last_catchup_req_ms + 200)) {
                     last_catchup_req_ms = now;
                     const uint64_t after_lsn = repl_force_live_catchup ? 0 : rep->last_lsn();
                     repl_transport->send_catchup_req(p.primary_node, pid,
@@ -718,20 +734,28 @@ struct Server {
                 break;
             }
             case repl::ReplWireType::live_begin: {
+                live_import.reset();
                 live_import.active = true;
-                live_import.ready_to_apply = false;
                 live_import.partition_id = ev.partition_id;
                 live_import.from_node = ev.from_node;
                 live_import.epoch = ev.epoch;
                 live_import.base_lsn = ev.after_lsn;
-                live_import.chunks.clear();
+                live_import.last_chunk_ms = now_ms();
                 break;
             }
             case repl::ReplWireType::live_chunk: {
                 if (live_import.active && ev.epoch == live_import.epoch &&
                     ev.from_node == live_import.from_node) {
-                    if (ev.after_lsn == live_import.chunks.size())
+                    live_import.last_chunk_ms = now_ms();
+                    if (ev.after_lsn == live_import.chunks.size()) {
+                        if (live_import.total_bytes + ev.payload.size() >
+                            LiveImportState::kMaxImportBytes) {
+                            live_import.reset();
+                            break;
+                        }
+                        live_import.total_bytes += ev.payload.size();
                         live_import.chunks.push_back(ev.payload);
+                    }
                     if (ev.from_node > 0) {
                         repl_transport->send_live_ack(
                             ev.from_node, ev.partition_id, ev.epoch,

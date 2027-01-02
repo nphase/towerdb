@@ -1388,9 +1388,10 @@ inline ImportResult import_live_partition(PartitionReplica& backup, const LivePa
             stale_deletes.push_back(Record{existing.key, {}, 0, true});
     });
 
-    constexpr size_t apply_chunk = 32;
+    constexpr size_t apply_chunk = 512;
     auto clean_if_needed = [&]() {
         if (db.needs_cleaning()) {
+            db.commit();
             db.checkpoint();
             while (db.copying())
                 db.maintain(now_ms, 64);
@@ -1408,7 +1409,6 @@ inline ImportResult import_live_partition(PartitionReplica& backup, const LivePa
             pos += n;
 
             db.batch(std::move(slice));
-            db.commit();
             clean_if_needed();
         }
     };
