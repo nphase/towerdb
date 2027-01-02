@@ -718,6 +718,7 @@ struct Server {
                     if (last != 0 && now < last + 250)
                         break;
                     last = now;
+                    reactor->drain_for_live_import();
                     auto cursor = rep->begin_live_export(now);
                     maybe_persist_watermark();
                     repl_transport->send_live_begin(ev.from_node, cursor.partition_id, cursor.epoch,

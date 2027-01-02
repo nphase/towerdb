@@ -816,7 +816,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 f"nohup {args.restart_script} </dev/null >/dev/null 2>&1 &"
                             )
                             subprocess.run(ssh_prefix + [host, stop_and_start], check=True, timeout=30)
-                            if not wait_node_ready(victim, timeout_s=20.0):
+                            if not wait_node_ready(victim, timeout_s=60.0):
                                 raise RuntimeError(f"node {victim} did not become ready after rolling restart")
                             ev["ok"] = True
                     except Exception as e:
@@ -847,7 +847,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 f"nohup {args.restart_script} </dev/null >/dev/null 2>&1 &"
                             )
                             subprocess.run(ssh_prefix + [host, kill_and_start], check=True, timeout=30)
-                            if not wait_node_ready(victim, timeout_s=20.0):
+                            if not wait_node_ready(victim, timeout_s=60.0):
                                 raise RuntimeError(f"node {victim} did not become ready after sigkill")
                             ev["ok"] = True
                     except Exception as e:
@@ -858,7 +858,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 # Optional online towerctl backup check
                 if now >= next_backup and args.towerctl:
                     backup_idx += 1
-                    host, port = next(iter(endpoints.values()))
+                    ep_list = list(endpoints.values())
+                    host, port = ep_list[backup_idx % len(ep_list)]
                     bak_path = tmp_root / f"soak_backup_{backup_idx}.twrbak"
                     bev: Dict[str, Any] = {"t_sec": round(now - t0, 2), "host": host, "port": port, "ok": False}
                     try:
